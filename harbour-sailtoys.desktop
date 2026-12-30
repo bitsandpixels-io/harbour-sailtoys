@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+X-Nemo-Application-Type=silica-qt5
+Icon=harbour-sailtoys
+Exec=harbour-sailtoys
+Name=SailToys
+Name[en]=SailToys
+Categories=System;Utility;
+
+[X-Sailjail]
+Sandboxing=Disabled

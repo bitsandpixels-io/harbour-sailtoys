@@ -1,0 +1,48 @@
+# Build and Sailfish SDK outputs
+build/
+build-*/
+cmake-build-*/
+RPMS/
+SRPMS/
+.sfdk/
+*.rpm
+
+# CMake generated files (root/in-source)
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Makefile
+/Testing/
+*_autogen/
+compile_commands.json
+
+# Compiled binaries, objects, and libraries
+*.o
+*.lo
+*.obj
+*.a
+*.la
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.qm
+/harbour-sailtoys
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE, editor, and OS files
+*.user
+*.user.*
+*.autosave
+CMakeLists.txt.user*
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
