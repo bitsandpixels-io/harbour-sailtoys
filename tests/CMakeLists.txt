@@ -15,3 +15,17 @@ add_test(NAME tst_systemdmanager COMMAND tst_systemdmanager)
 set_tests_properties(tst_systemdmanager PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=minimal"
 )
+
+add_executable(tst_photowatcher
+    ../toys/snapshare/tests/unit/tst_photowatcher.cpp
+)
+
+target_link_libraries(tst_photowatcher PRIVATE
+    snapshare_core
+    Qt5::Test
+)
+
+add_test(NAME tst_photowatcher COMMAND tst_photowatcher)
+set_tests_properties(tst_photowatcher PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=minimal"
+)

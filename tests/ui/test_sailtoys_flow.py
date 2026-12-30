@@ -111,15 +111,13 @@ class SailToysUITest(unittest.TestCase):
 
         if os.environ.get("SAILTOYS_INSTALL") == "1":
             rpms = sorted(glob.glob(str(
-                ROOT_DIR / "build" / "i486" / "RPMS" / f"{APP_NAME}-[0-9]*.i486.rpm"
+                ROOT_DIR / "build" / "i486" / "RPMS" / f"{APP_NAME}-*.i486.rpm"
             )))
             if not rpms:
-                rpms = sorted(glob.glob(str(ROOT_DIR / "RPMS" / f"{APP_NAME}-[0-9]*.i486.rpm")))
+                rpms = sorted(glob.glob(str(ROOT_DIR / "RPMS" / f"{APP_NAME}-*.i486.rpm")))
+            rpms = [p for p in rpms if "debuginfo" not in p and "debugsource" not in p]
             assert rpms, f"No {APP_NAME} i486 RPM found in build/i486/RPMS/ or RPMS/"
-            snap_rpms = sorted(glob.glob(str(
-                ROOT_DIR.parent / "harbour-sailtoys-snapshare" / "RPMS" / f"{SNAPSHARE_BIN}-[0-9]*.i486.rpm"
-            )))
-            print(cls.ui.install_rpms(rpms + snap_rpms))
+            print(cls.ui.install_rpms(rpms))
 
         cls._setup_dummy_service()
         cls.dummy_index = cls._detect_toy_tile_index(DUMMY_UNIT)

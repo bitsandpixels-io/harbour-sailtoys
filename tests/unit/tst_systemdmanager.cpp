@@ -141,9 +141,11 @@ private slots:
         QVERIFY(SystemdUserManager::isToyUnit(
             QStringLiteral("custom-tool.service"),
             QStringLiteral("[Unit]\nDescription=Custom\nX-SailToys=true\n")));
-        // Installed app icon match
-        QVERIFY(SystemdUserManager::isToyUnit(
+        // Unrelated services matching an icon name are NOT automatically toys
+        QVERIFY(!SystemdUserManager::isToyUnit(
             QStringLiteral("mytoy-daemon.service"), QString(), icons));
+        QVERIFY(!SystemdUserManager::isToyUnit(
+            QStringLiteral("harbour-sailtoys-ui.service"), QString(), icons));
 
         // Regular system user service is not a toy
         QVERIFY(!SystemdUserManager::isToyUnit(
@@ -209,24 +211,15 @@ private slots:
         model.setAllServices({ alphaRegular, zebraToy, dbusRegular, betaToy });
         QCOMPARE(model.totalCount(), 4);
         QCOMPARE(model.toyCount(), 2);
-        QCOMPARE(model.rowCount(), 4);
+        // SailToys strictly displays only SailToys services
+        QCOMPARE(model.rowCount(), 2);
         QCOMPARE(countSpy.count(), 1);
 
-        // Toys sorted first alphabetically (beta, zebra), then regular alphabetically (alpha, dbus)
+        // Toys sorted alphabetically (beta, zebra); non-toy units are hidden
         QCOMPARE(model.get(0).value(QStringLiteral("unitName")).toString(),
                  QStringLiteral("harbour-sailtoys-beta.service"));
         QCOMPARE(model.get(1).value(QStringLiteral("unitName")).toString(),
                  QStringLiteral("harbour-sailtoys-zebra.service"));
-        QCOMPARE(model.get(2).value(QStringLiteral("unitName")).toString(),
-                 QStringLiteral("alpha.service"));
-        QCOMPARE(model.get(3).value(QStringLiteral("unitName")).toString(),
-                 QStringLiteral("dbus.service"));
-
-        // Filter to toys only
-        model.setFilterMode(QStringLiteral("toys"));
-        QCOMPARE(model.rowCount(), 2);
-        QCOMPARE(model.get(0).value(QStringLiteral("displayName")).toString(), QStringLiteral("beta"));
-        QCOMPARE(model.get(1).value(QStringLiteral("displayName")).toString(), QStringLiteral("zebra"));
 
         // Search query matches description case-insensitively
         model.setSearchQuery(QStringLiteral("PHOTO"));
@@ -234,13 +227,13 @@ private slots:
         QCOMPARE(model.get(0).value(QStringLiteral("unitName")).toString(),
                  QStringLiteral("harbour-sailtoys-beta.service"));
 
-        // Switch back to all with search query still active -> matches only beta
+        // Even with filterMode="all", non-toy services remain hidden
         model.setFilterMode(QStringLiteral("all"));
         QCOMPARE(model.rowCount(), 1);
 
-        // Clear search -> all 4 visible again
+        // Clear search -> both toys visible again
         model.setSearchQuery(QString());
-        QCOMPARE(model.rowCount(), 4);
+        QCOMPARE(model.rowCount(), 2);
     }
 
     void cleansJournalOutput()
@@ -317,16 +310,17 @@ private slots:
         QCOMPARE(model.get(0).value(QStringLiteral("activeState")).toString(),
                  QStringLiteral("inactive"));
 
-        // Adding a new unit changes membership -> triggers modelReset and countChanged
-        ServiceUnit addedUnit;
-        addedUnit.unitName = QStringLiteral("pulseaudio.service");
-        addedUnit.displayName = QStringLiteral("pulseaudio");
-        addedUnit.activeState = QStringLiteral("active");
-        addedUnit.subState = QStringLiteral("running");
-        model.setAllServices({ regularUnit, toyUnit, addedUnit });
+        // Adding a new toy changes visible membership -> triggers modelReset and countChanged
+        ServiceUnit addedToy;
+        addedToy.unitName = QStringLiteral("harbour-sailtoys-gamma.service");
+        addedToy.displayName = QStringLiteral("gamma");
+        addedToy.activeState = QStringLiteral("active");
+        addedToy.subState = QStringLiteral("running");
+        addedToy.isToy = true;
+        model.setAllServices({ regularUnit, toyUnit, addedToy });
         QCOMPARE(resetSpy.count(), 2);
         QCOMPARE(countSpy.count(), 2);
-        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.rowCount(), 2);
     }
 
     void convertsDBusStructsAndBuildsUnitDetails()

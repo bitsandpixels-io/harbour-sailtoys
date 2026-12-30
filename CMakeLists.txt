@@ -118,6 +118,8 @@ foreach(_icon_size 86x86 108x108 128x128 172x172)
     )
 endforeach()
 
+add_subdirectory(toys/snapshare)
+
 if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)

@@ -714,7 +714,11 @@ bool SystemdUserManager::isToyUnit(const QString &unitName,
                                    const QString &unitFileContent,
                                    const QStringList &installedIcons)
 {
+    Q_UNUSED(installedIcons);
     const QString trimmedName = unitName.trimmed();
+    if (trimmedName.compare(QLatin1String("harbour-sailtoys-ui.service"), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
     if (trimmedName.startsWith(QLatin1String("harbour-sailtoys-"), Qt::CaseInsensitive)) {
         return true;
     }
@@ -723,23 +727,6 @@ bool SystemdUserManager::isToyUnit(const QString &unitName,
     }
     if (unitFileContent.contains(QLatin1String("X-SailToys"), Qt::CaseInsensitive)) {
         return true;
-    }
-
-    if (!installedIcons.isEmpty()) {
-        QStringList iconBases;
-        iconBases.reserve(installedIcons.size());
-        for (const QString &entry : installedIcons) {
-            iconBases.append(normalizedIconBase(entry));
-        }
-        const QStringList candidates = iconCandidatesForUnit(trimmedName);
-        for (const QString &cand : candidates) {
-            if (cand == QLatin1String("harbour-sailtoys")) {
-                continue;
-            }
-            if (iconBases.contains(cand, Qt::CaseInsensitive)) {
-                return true;
-            }
-        }
     }
 
     return false;
@@ -1177,9 +1164,8 @@ void SystemdUserManager::finishRefresh()
     }
 
     m_model->setAllServices(merged);
-    setStatusMessage(QStringLiteral("%1 toys / %2 services")
-                         .arg(m_model->toyCount())
-                         .arg(m_model->totalCount()));
+    setStatusMessage(QStringLiteral("%1 SailToys services")
+                         .arg(m_model->toyCount()));
     setBusy(false);
     emit refreshCompleted();
 

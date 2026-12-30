@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+X-Nemo-Application-Type=silica-qt5
+Icon=harbour-sailtoys-snapshare
+Exec=harbour-sailtoys-snapshare
+Name=SnapShare
+Name[en]=SnapShare
+Categories=Graphics;Utility;
+
+[X-Sailjail]
+Sandboxing=Disabled

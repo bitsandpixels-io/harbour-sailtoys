@@ -1,0 +1,15 @@
+[Unit]
+Description=SnapShare photo capture watcher and quick-share overlay daemon
+After=dbus.socket pre-user-session.target lipstick.service
+Requires=dbus.socket pre-user-session.target lipstick.service
+
+[Service]
+Type=dbus
+BusName=org.bitsandpixels.snapshare
+Environment=WAYLAND_DISPLAY=../../display/wayland-0
+ExecStart=/usr/bin/harbour-sailtoys-snapshare-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=user-session.target

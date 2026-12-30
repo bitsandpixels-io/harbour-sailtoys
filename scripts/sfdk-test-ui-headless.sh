@@ -87,7 +87,10 @@ fi
 source "${CONFIG_FILE}"
 
 [[ -n "${CLI_BACKEND}" ]] && export SFDK_UI_HEADLESS_BACKEND="${CLI_BACKEND}"
-[[ -n "${CLI_INSTALL}" ]] && export SAILTOYS_INSTALL="${CLI_INSTALL}"
+if [[ -n "${CLI_INSTALL}" ]]; then
+    export SAILTOYS_INSTALL="${CLI_INSTALL}"
+    export SNAPSHARE_INSTALL="${CLI_INSTALL}"
+fi
 [[ -n "${CLI_STOP_VM}" ]] && export SFDK_UI_STOP_VM="${CLI_STOP_VM}"
 
 if [[ "${SFDK_UI_HEADLESS_BACKEND}" == "auto" ]]; then
@@ -134,12 +137,13 @@ if [[ "${DO_BUILD}" == "1" ]]; then
         "${SFDK_BIN_PATH}" -c target=SailfishOS-5.1.0.11-i486 -c no-fix-version build "${ROOT_DIR}"
     )
     export SAILTOYS_INSTALL=1
+    export SNAPSHARE_INSTALL=1
 fi
 
 run_suite() {
-    local was_running=0
+    SFDK_UI_WAS_RUNNING=0
     if "${SFDK_BIN_PATH}" emulator status 2>/dev/null | grep -q "running: yes"; then
-        was_running=1
+        SFDK_UI_WAS_RUNNING=1
     fi
 
     cleanup() {
@@ -149,7 +153,7 @@ run_suite() {
                 should_stop=1
                 ;;
             auto)
-                [[ "${was_running}" == "0" ]] && should_stop=1
+                [[ "${SFDK_UI_WAS_RUNNING:-0}" == "0" ]] && should_stop=1
                 ;;
         esac
         if [[ "${should_stop}" == "1" ]]; then

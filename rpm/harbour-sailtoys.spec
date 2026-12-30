@@ -1,5 +1,5 @@
 Name:       harbour-sailtoys
-Summary:    SailToys — manager for systemd --user services on Sailfish OS
+Summary:    SailToys — modular quality-of-life manager and toys for Sailfish OS
 Version:    0.1.0
 Release:    1
 License:    MIT
@@ -18,9 +18,20 @@ BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
 
 %description
-SailToys is a native Sailfish OS Silica manager for systemd --user services
-(SailToys and other user daemons), supporting start, stop, restart,
-enable/disable auto-start on login, and SplitMode=none journal log inspection.
+SailToys is a native Sailfish OS Silica manager for SailToys systemd --user
+services, supporting start, stop, restart, enable/disable auto-start on login,
+opening toy UIs, and SplitMode=none journal log inspection.
+
+%package snapshare
+Summary:    SnapShare toy — photo capture watcher and one-tap share overlay
+Requires:   sailfishsilica-qt5 >= 0.10.9
+Requires:   sailfishshare-components
+Requires:   nemo-qml-plugin-dbus-qt5
+
+%description snapshare
+Standalone SailToys module that watches ~/Pictures/Camera via inotify for
+newly captured photos, surfaces a floating overlay thumbnail or notification,
+and invokes Sailfish.Share in one tap without requiring SailToys.
 
 %prep
 %setup -q -n %{name}-%{version}
@@ -33,6 +44,8 @@ enable/disable auto-start on login, and SplitMode=none journal log inspection.
 %make_install
 %if 0%{!?__debug_package:1}
 strip %{buildroot}%{_bindir}/%{name}
+strip %{buildroot}%{_bindir}/%{name}-snapshare
+strip %{buildroot}%{_bindir}/%{name}-snapshare-daemon
 %endif
 
 desktop-file-install --delete-original \
@@ -45,6 +58,15 @@ desktop-file-install --delete-original \
 %{_datadir}/%{name}
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
+
+%files snapshare
+%defattr(-,root,root,-)
+%{_bindir}/%{name}-snapshare
+%{_bindir}/%{name}-snapshare-daemon
+%{_datadir}/%{name}-snapshare
+%{_datadir}/applications/%{name}-snapshare.desktop
+%{_datadir}/icons/hicolor/*/apps/%{name}-snapshare.png
+%{_userunitdir}/%{name}-snapshare-daemon.service
 
 %changelog
 * Wed Dec 30 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.1.0-1

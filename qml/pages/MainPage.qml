@@ -39,15 +39,15 @@ Page {
                 }
             }
             MenuItem {
-                text: systemdManager.serviceModel.filterMode === "toys"
-                      ? qsTr("Showing: SailToys only")
-                      : qsTr("Showing: All user services")
-                onClicked: systemdManager.serviceModel.toggleFilterMode()
-            }
-            MenuItem {
                 text: qsTr("Refresh")
                 onClicked: systemdManager.refresh()
             }
+        }
+
+        ViewPlaceholder {
+            enabled: gridView.count === 0 && !systemdManager.busy
+            text: qsTr("No SailToys services found")
+            hintText: qsTr("Install a SailToys module such as harbour-sailtoys-snapshare to manage it here.")
         }
 
         header: Column {

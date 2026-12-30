@@ -1024,28 +1024,28 @@ WantedBy=graphical.target
                 f"--setenv={shlex.quote(f'{k}={v}')}" for k, v in env.items()
             ) + " "
         cmd = (
-            f"pkill -f '^{APP_BIN}' >/dev/null 2>&1 || true; "
-            f"systemctl --user stop {APP_NAME}-ui.service >/dev/null 2>&1 || true; "
+            f"pkill -f '^{APP_BIN}($| )' >/dev/null 2>&1 || true; "
+            f"systemctl --user stop sfdk-ui-{APP_NAME}.service >/dev/null 2>&1 || true; "
             "sleep 0.2; "
             'DBUS="unix:path=/run/user/$(id -u)/dbus/user_bus_socket"; '
             'XDG="/run/user/$(id -u)"; '
             'WAYLAND="../../display/wayland-0"; '
-            f"systemd-run --user --no-block --collect --unit={APP_NAME}-ui "
+            f"systemd-run --user --no-block --collect --unit=sfdk-ui-{APP_NAME} "
             '--setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS" '
             '--setenv=XDG_RUNTIME_DIR="$XDG" '
             '--setenv=WAYLAND_DISPLAY="$WAYLAND" '
             f"{extra_env}"
             f"{run_target} >/dev/null; "
             f"sleep {wait_s}; "
-            f"pgrep -f '^{APP_BIN}' || true"
+            f"pgrep -f '^{APP_BIN}($| )' || true"
         )
         return self.ssh_run(self.ssh_user, cmd).strip()
 
     def stop(self) -> None:
         self.ssh_run(
             self.ssh_user,
-            f"pkill -f '^{APP_BIN}' >/dev/null 2>&1 || true; "
-            f"systemctl --user stop {APP_NAME}-ui.service >/dev/null 2>&1 || true",
+            f"pkill -f '^{APP_BIN}($| )' >/dev/null 2>&1 || true; "
+            f"systemctl --user stop sfdk-ui-{APP_NAME}.service >/dev/null 2>&1 || true",
         )
 
     def status(self) -> Dict[str, object]:

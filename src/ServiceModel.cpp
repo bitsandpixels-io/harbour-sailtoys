@@ -4,7 +4,7 @@
 
 ServiceModel::ServiceModel(QObject *parent)
     : QAbstractListModel(parent)
-    , m_filterMode(QStringLiteral("all"))
+    , m_filterMode(QStringLiteral("toys"))
 {
 }
 
@@ -167,13 +167,13 @@ QVector<ServiceUnit> ServiceModel::filterAndSort(const QVector<ServiceUnit> &uni
                                                  const QString &filterMode,
                                                  const QString &searchQuery)
 {
-    const bool toysOnly = (filterMode == QLatin1String("toys"));
+    Q_UNUSED(filterMode);
     const QString needle = searchQuery.trimmed();
 
     QVector<ServiceUnit> out;
     out.reserve(units.size());
     for (const ServiceUnit &u : units) {
-        if (toysOnly && !u.isToy) {
+        if (!u.isToy) {
             continue;
         }
         if (!needle.isEmpty()) {
@@ -188,9 +188,6 @@ QVector<ServiceUnit> ServiceModel::filterAndSort(const QVector<ServiceUnit> &uni
     }
 
     std::stable_sort(out.begin(), out.end(), [](const ServiceUnit &a, const ServiceUnit &b) {
-        if (a.isToy != b.isToy) {
-            return a.isToy && !b.isToy;
-        }
         const int cmp = QString::compare(a.displayName, b.displayName, Qt::CaseInsensitive);
         if (cmp != 0) {
             return cmp < 0;
