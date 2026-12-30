@@ -29,14 +29,24 @@ Page {
         if (!unitName || unitName.length === 0) {
             return
         }
-        details = systemdManager.getUnitDetails(unitName)
-        journalLogs = systemdManager.getJournalLogs(unitName, 80)
+        systemdManager.getUnitDetails(unitName)
+        systemdManager.getJournalLogs(unitName, 80)
     }
 
     Component.onCompleted: reloadDetails()
 
     Connections {
         target: systemdManager
+        onUnitDetailsLoaded: {
+            if (unitName === page.unitName) {
+                page.details = details
+            }
+        }
+        onJournalLogsLoaded: {
+            if (unitName === page.unitName) {
+                page.journalLogs = logs
+            }
+        }
         onServiceActionCompleted: {
             if (unitName === page.unitName) {
                 page.reloadDetails()
@@ -163,10 +173,7 @@ Page {
                     width: (parent.width - 2 * Theme.paddingSmall) / 3
                     text: qsTr("Start")
                     enabled: (page.details.activeState || "") !== "active"
-                    onClicked: {
-                        systemdManager.startService(page.unitName)
-                        page.reloadDetails()
-                    }
+                    onClicked: systemdManager.startService(page.unitName)
                 }
 
                 Button {
@@ -177,20 +184,14 @@ Page {
                         var st = page.details.activeState || ""
                         return st === "active" || st === "activating" || st === "reloading"
                     }
-                    onClicked: {
-                        systemdManager.stopService(page.unitName)
-                        page.reloadDetails()
-                    }
+                    onClicked: systemdManager.stopService(page.unitName)
                 }
 
                 Button {
                     id: restartButton
                     width: (parent.width - 2 * Theme.paddingSmall) / 3
                     text: qsTr("Restart")
-                    onClicked: {
-                        systemdManager.restartService(page.unitName)
-                        page.reloadDetails()
-                    }
+                    onClicked: systemdManager.restartService(page.unitName)
                 }
             }
 
@@ -206,10 +207,7 @@ Page {
                     var s = page.details.unitFileState || ""
                     return s === "enabled" || s === "disabled"
                 }
-                onClicked: {
-                    systemdManager.setServiceEnabled(page.unitName, !checked)
-                    page.reloadDetails()
-                }
+                onClicked: systemdManager.setServiceEnabled(page.unitName, !checked)
             }
 
             SectionHeader {
@@ -264,7 +262,7 @@ Page {
                 id: refreshLogsButton
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("Refresh logs")
-                onClicked: page.journalLogs = systemdManager.getJournalLogs(page.unitName, 80)
+                onClicked: systemdManager.getJournalLogs(page.unitName, 80)
             }
 
             TextArea {

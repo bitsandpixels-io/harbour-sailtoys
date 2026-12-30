@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QQmlContext>
 #include <QQuickView>
+#include <QTimer>
 #include <memory>
 
 #include "AppVersion.h"
@@ -36,7 +37,7 @@ int main(int argc, char *argv[])
     view->setSource(SailfishApp::pathToMainQml());
     view->show();
 
-    manager.refresh();
+    QTimer::singleShot(0, &manager, &SystemdUserManager::refresh);
 
     return app->exec();
 }

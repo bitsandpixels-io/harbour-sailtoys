@@ -1,17 +1,34 @@
 #include "SystemdUserManager.h"
 
+#include <QDBusConnection>
+#include <QDBusError>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
-#include <QTextStream>
+#include <QTimer>
 #include <QUrl>
 
+#include <memory>
 #include <unistd.h>
 
 namespace {
+
+const QLatin1String kSystemdService("org.freedesktop.systemd1");
+const QLatin1String kSystemdManagerPath("/org/freedesktop/systemd1");
+const QLatin1String kSystemdManagerInterface("org.freedesktop.systemd1.Manager");
+const QLatin1String kSystemdUnitInterface("org.freedesktop.systemd1.Unit");
+const QLatin1String kSystemdServiceInterface("org.freedesktop.systemd1.Service");
+const QLatin1String kDBusPropertiesInterface("org.freedesktop.DBus.Properties");
+const QLatin1String kIconDir("/usr/share/icons/hicolor/128x128/apps");
 
 QString normalizedIconBase(const QString &fileName)
 {
@@ -46,12 +63,194 @@ QString formatExecStartValue(const QString &raw)
     return trimmed;
 }
 
+QString formatTimestampVariant(const QVariant &value)
+{
+    if (!value.isValid()) {
+        return QString();
+    }
+    if (value.type() == QVariant::String) {
+        return value.toString();
+    }
+    bool ok = false;
+    const quint64 usec = value.toULongLong(&ok);
+    if (!ok || usec == 0) {
+        return QString();
+    }
+    const QDateTime dt = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(usec / 1000));
+    return dt.isValid()
+        ? dt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+        : QString();
+}
+
 } // namespace
+
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdUnitInfo &unit)
+{
+    argument.beginStructure();
+    argument << unit.id
+             << unit.description
+             << unit.loadState
+             << unit.activeState
+             << unit.subState
+             << unit.following
+             << unit.unitPath
+             << unit.jobId
+             << unit.jobType
+             << unit.jobPath;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdUnitInfo &unit)
+{
+    argument.beginStructure();
+    argument >> unit.id
+             >> unit.description
+             >> unit.loadState
+             >> unit.activeState
+             >> unit.subState
+             >> unit.following
+             >> unit.unitPath
+             >> unit.jobId
+             >> unit.jobType
+             >> unit.jobPath;
+    argument.endStructure();
+    return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdUnitFileInfo &file)
+{
+    argument.beginStructure();
+    argument << file.unitFilePath << file.state;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdUnitFileInfo &file)
+{
+    argument.beginStructure();
+    argument >> file.unitFilePath >> file.state;
+    argument.endStructure();
+    return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdExecStartEntry &entry)
+{
+    argument.beginStructure();
+    argument << entry.path
+             << entry.argv
+             << entry.ignoreErrors
+             << entry.startTimestamp
+             << entry.startTimestampMonotonic
+             << entry.exitTimestamp
+             << entry.exitTimestampMonotonic
+             << entry.pid
+             << entry.exitCode
+             << entry.exitStatus;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdExecStartEntry &entry)
+{
+    argument.beginStructure();
+    argument >> entry.path
+             >> entry.argv
+             >> entry.ignoreErrors
+             >> entry.startTimestamp
+             >> entry.startTimestampMonotonic
+             >> entry.exitTimestamp
+             >> entry.exitTimestampMonotonic
+             >> entry.pid
+             >> entry.exitCode
+             >> entry.exitStatus;
+    argument.endStructure();
+    return argument;
+}
 
 SystemdUserManager::SystemdUserManager(QObject *parent)
     : QObject(parent)
     , m_model(new ServiceModel(this))
+    , m_refreshCoalesceTimer(new QTimer(this))
 {
+    registerDBusMetaTypes();
+
+    m_refreshCoalesceTimer->setSingleShot(true);
+    m_refreshCoalesceTimer->setTimerType(Qt::CoarseTimer);
+    m_refreshCoalesceTimer->setInterval(200);
+    connect(m_refreshCoalesceTimer, &QTimer::timeout,
+            this, &SystemdUserManager::refresh);
+
+    subscribeToSystemd();
+}
+
+SystemdUserManager::~SystemdUserManager()
+{
+    const QList<QProcess *> childProcesses = findChildren<QProcess *>();
+    for (QProcess *proc : childProcesses) {
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(200);
+        }
+    }
+}
+
+void SystemdUserManager::registerDBusMetaTypes()
+{
+    static bool registered = false;
+    if (registered) {
+        return;
+    }
+    registered = true;
+    qDBusRegisterMetaType<SystemdUnitInfo>();
+    qDBusRegisterMetaType<QList<SystemdUnitInfo>>();
+    qDBusRegisterMetaType<SystemdUnitFileInfo>();
+    qDBusRegisterMetaType<QList<SystemdUnitFileInfo>>();
+    qDBusRegisterMetaType<SystemdExecStartEntry>();
+    qDBusRegisterMetaType<QList<SystemdExecStartEntry>>();
+}
+
+void SystemdUserManager::subscribeToSystemd()
+{
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+
+    bus.connect(kSystemdService,
+                kSystemdManagerPath,
+                kSystemdManagerInterface,
+                QStringLiteral("UnitNew"),
+                this,
+                SLOT(onUnitNew(QString,QDBusObjectPath)));
+    bus.connect(kSystemdService,
+                kSystemdManagerPath,
+                kSystemdManagerInterface,
+                QStringLiteral("UnitRemoved"),
+                this,
+                SLOT(onUnitRemoved(QString,QDBusObjectPath)));
+    bus.connect(kSystemdService,
+                kSystemdManagerPath,
+                kSystemdManagerInterface,
+                QStringLiteral("JobRemoved"),
+                this,
+                SLOT(onJobRemoved(uint,QDBusObjectPath,QString,QString)));
+    bus.connect(kSystemdService,
+                kSystemdManagerPath,
+                kSystemdManagerInterface,
+                QStringLiteral("UnitFilesChanged"),
+                this,
+                SLOT(onUnitFilesChanged()));
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        QStringLiteral("Subscribe"));
+    QDBusPendingCall call = bus.asyncCall(msg);
+    auto *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished,
+            watcher, &QObject::deleteLater);
 }
 
 ServiceModel *SystemdUserManager::serviceModel() const
@@ -72,6 +271,43 @@ QString SystemdUserManager::lastError() const
 QString SystemdUserManager::statusMessage() const
 {
     return m_statusMessage;
+}
+
+bool SystemdUserManager::appActive() const
+{
+    return m_appActive;
+}
+
+void SystemdUserManager::setAppActive(bool active)
+{
+    if (m_appActive == active) {
+        return;
+    }
+    m_appActive = active;
+    emit appActiveChanged();
+
+    if (!m_appActive) {
+        if (m_refreshCoalesceTimer->isActive()) {
+            m_refreshCoalesceTimer->stop();
+            m_pendingRefresh = true;
+        }
+        return;
+    }
+
+    if (m_pendingRefresh) {
+        m_pendingRefresh = false;
+        refresh();
+    }
+}
+
+bool SystemdUserManager::pendingRefresh() const
+{
+    return m_pendingRefresh;
+}
+
+bool SystemdUserManager::metadataDirty() const
+{
+    return m_metadataDirty;
 }
 
 void SystemdUserManager::setBusy(bool busy)
@@ -101,29 +337,61 @@ void SystemdUserManager::setStatusMessage(const QString &message)
     emit statusMessageChanged();
 }
 
-SystemdUserManager::CommandResult SystemdUserManager::runCommand(const QString &program,
-                                                                 const QStringList &args,
-                                                                 int timeoutMs) const
+void SystemdUserManager::scheduleRefresh()
 {
-    CommandResult res;
-    QProcess proc;
-    proc.start(program, args);
-    if (!proc.waitForStarted(3000)) {
-        res.stdErr = QStringLiteral("Failed to start %1: %2").arg(program, proc.errorString());
-        return res;
+    if (!m_appActive) {
+        m_pendingRefresh = true;
+        return;
     }
-    res.started = true;
-    if (!proc.waitForFinished(timeoutMs)) {
-        res.timedOut = true;
-        proc.kill();
-        proc.waitForFinished(1000);
-        res.stdErr = QStringLiteral("Command timed out: %1 %2").arg(program, args.join(QLatin1Char(' ')));
-        return res;
+    m_refreshCoalesceTimer->start();
+}
+
+void SystemdUserManager::onUnitNew(const QString &unitName, const QDBusObjectPath &)
+{
+    if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+        return;
     }
-    res.exitCode = proc.exitCode();
-    res.stdOut = QString::fromUtf8(proc.readAllStandardOutput());
-    res.stdErr = QString::fromUtf8(proc.readAllStandardError());
-    return res;
+    scheduleRefresh();
+}
+
+void SystemdUserManager::onUnitRemoved(const QString &unitName, const QDBusObjectPath &)
+{
+    if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+        return;
+    }
+    scheduleRefresh();
+}
+
+void SystemdUserManager::onJobRemoved(uint,
+                                      const QDBusObjectPath &jobPath,
+                                      const QString &unitName,
+                                      const QString &result)
+{
+    const QString path = jobPath.path();
+    bool wasPending = false;
+    if (!path.isEmpty() && m_pendingJobs.contains(path)) {
+        const PendingJob job = m_pendingJobs.take(path);
+        wasPending = true;
+        completeServiceAction(job.unitName,
+                              job.action,
+                              result == QLatin1String("done"),
+                              result);
+    } else if (!path.isEmpty()) {
+        if (m_recentCompletedJobs.size() >= 32) {
+            m_recentCompletedJobs.clear();
+        }
+        m_recentCompletedJobs.insert(path, result);
+    }
+
+    if (!wasPending && unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+        scheduleRefresh();
+    }
+}
+
+void SystemdUserManager::onUnitFilesChanged()
+{
+    m_metadataDirty = true;
+    scheduleRefresh();
 }
 
 QString SystemdUserManager::formatDisplayName(const QString &unitName)
@@ -207,6 +475,50 @@ QMap<QString, QString> SystemdUserManager::parseListUnitFilesOutput(const QStrin
     return unitFiles;
 }
 
+QVector<ServiceUnit> SystemdUserManager::unitsFromDBus(const QList<SystemdUnitInfo> &dbusUnits)
+{
+    QVector<ServiceUnit> units;
+    units.reserve(dbusUnits.size());
+
+    for (const SystemdUnitInfo &info : dbusUnits) {
+        if (!info.id.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        ServiceUnit u;
+        u.unitName = info.id;
+        u.displayName = formatDisplayName(info.id);
+        u.description = info.description;
+        u.loadState = info.loadState;
+        u.activeState = info.activeState;
+        u.subState = info.subState;
+        units.append(u);
+    }
+    return units;
+}
+
+QMap<QString, QString> SystemdUserManager::unitFilesFromDBus(
+    const QList<SystemdUnitFileInfo> &dbusFiles,
+    QMap<QString, QString> *fragmentPathsOut)
+{
+    QMap<QString, QString> unitFiles;
+    for (const SystemdUnitFileInfo &info : dbusFiles) {
+        const QString unitName = QFileInfo(info.unitFilePath).fileName();
+        if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        if (unitName.endsWith(QLatin1String("@.service"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        if (!unitFiles.contains(unitName)) {
+            unitFiles.insert(unitName, info.state);
+            if (fragmentPathsOut) {
+                fragmentPathsOut->insert(unitName, info.unitFilePath);
+            }
+        }
+    }
+    return unitFiles;
+}
+
 QVector<ServiceUnit> SystemdUserManager::mergeUnits(const QVector<ServiceUnit> &loadedUnits,
                                                     const QMap<QString, QString> &unitFiles)
 {
@@ -275,6 +587,80 @@ QVariantMap SystemdUserManager::parseShowOutput(const QString &output)
     result.insert(QStringLiteral("mainPid"), pidOk ? mainPid : 0);
     result.insert(QStringLiteral("activeSince"),
                   rawProps.value(QStringLiteral("ActiveEnterTimestamp")));
+    result.insert(QStringLiteral("canToggleEnable"),
+                  unitFileState == QLatin1String("enabled")
+                      || unitFileState == QLatin1String("disabled"));
+    return result;
+}
+
+QString SystemdUserManager::parseExecStartVariant(const QVariant &value)
+{
+    if (!value.isValid()) {
+        return QString();
+    }
+    if (value.type() == QVariant::String) {
+        return formatExecStartValue(value.toString());
+    }
+    if (value.canConvert<QList<SystemdExecStartEntry>>()) {
+        const QList<SystemdExecStartEntry> entries = value.value<QList<SystemdExecStartEntry>>();
+        for (const SystemdExecStartEntry &entry : entries) {
+            if (!entry.argv.isEmpty()) {
+                return entry.argv.join(QLatin1Char(' '));
+            }
+            if (!entry.path.isEmpty()) {
+                return entry.path;
+            }
+        }
+    }
+    if (value.canConvert<QDBusArgument>()) {
+        const QDBusArgument arg = value.value<QDBusArgument>();
+        if (arg.currentType() == QDBusArgument::ArrayType) {
+            QList<SystemdExecStartEntry> entries;
+            arg.beginArray();
+            while (!arg.atEnd()) {
+                SystemdExecStartEntry entry;
+                arg >> entry;
+                entries.append(entry);
+            }
+            arg.endArray();
+
+            for (const SystemdExecStartEntry &entry : entries) {
+                if (!entry.argv.isEmpty()) {
+                    return entry.argv.join(QLatin1Char(' '));
+                }
+                if (!entry.path.isEmpty()) {
+                    return entry.path;
+                }
+            }
+        }
+    }
+    return QString();
+}
+
+QVariantMap SystemdUserManager::buildUnitDetailsMap(const QVariantMap &unitProps,
+                                                    const QVariantMap &serviceProps)
+{
+    const QString unitFileState = unitProps.value(QStringLiteral("UnitFileState")).toString();
+    const uint mainPid = serviceProps.value(QStringLiteral("MainPID")).toUInt();
+
+    QVariantMap result;
+    result.insert(QStringLiteral("id"), unitProps.value(QStringLiteral("Id")).toString());
+    result.insert(QStringLiteral("description"),
+                  unitProps.value(QStringLiteral("Description")).toString());
+    result.insert(QStringLiteral("loadState"),
+                  unitProps.value(QStringLiteral("LoadState")).toString());
+    result.insert(QStringLiteral("activeState"),
+                  unitProps.value(QStringLiteral("ActiveState")).toString());
+    result.insert(QStringLiteral("subState"),
+                  unitProps.value(QStringLiteral("SubState")).toString());
+    result.insert(QStringLiteral("unitFileState"), unitFileState);
+    result.insert(QStringLiteral("fragmentPath"),
+                  unitProps.value(QStringLiteral("FragmentPath")).toString());
+    result.insert(QStringLiteral("execStart"),
+                  parseExecStartVariant(serviceProps.value(QStringLiteral("ExecStart"))));
+    result.insert(QStringLiteral("mainPid"), static_cast<int>(mainPid));
+    result.insert(QStringLiteral("activeSince"),
+                  formatTimestampVariant(unitProps.value(QStringLiteral("ActiveEnterTimestamp"))));
     result.insert(QStringLiteral("canToggleEnable"),
                   unitFileState == QLatin1String("enabled")
                       || unitFileState == QLatin1String("disabled"));
@@ -474,50 +860,129 @@ QString SystemdUserManager::extractDescriptionFromUnitFile(const QString &conten
 
 void SystemdUserManager::refresh()
 {
+    m_pendingRefresh = false;
+    if (m_refreshCoalesceTimer->isActive()) {
+        m_refreshCoalesceTimer->stop();
+    }
+
+    if (m_refreshInProgress) {
+        m_refreshQueued = true;
+        return;
+    }
+
+    m_refreshInProgress = true;
+    m_refreshQueued = false;
+    m_refreshPendingCalls = 2;
+    m_refreshUnitsOk = false;
+    m_refreshFilesOk = false;
+    m_refreshError.clear();
+    m_pendingUnits.clear();
+    m_pendingUnitFiles.clear();
+    m_pendingFragmentPaths.clear();
+
     setBusy(true);
     setLastError(QString());
 
-    const CommandResult unitsRes = runCommand(
-        QStringLiteral("systemctl"),
-        { QStringLiteral("--user"),
-          QStringLiteral("list-units"),
-          QStringLiteral("--type=service"),
-          QStringLiteral("--all"),
-          QStringLiteral("--no-pager"),
-          QStringLiteral("--plain"),
-          QStringLiteral("--no-legend") });
+    QDBusConnection bus = QDBusConnection::sessionBus();
 
-    const CommandResult filesRes = runCommand(
-        QStringLiteral("systemctl"),
-        { QStringLiteral("--user"),
-          QStringLiteral("list-unit-files"),
-          QStringLiteral("--type=service"),
-          QStringLiteral("--no-pager"),
-          QStringLiteral("--no-legend") });
+    QDBusMessage listUnitsMsg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        QStringLiteral("ListUnits"));
+    auto *unitsWatcher = new QDBusPendingCallWatcher(bus.asyncCall(listUnitsMsg), this);
+    connect(unitsWatcher, &QDBusPendingCallWatcher::finished,
+            this, [this, unitsWatcher]() {
+        const QDBusPendingReply<QList<SystemdUnitInfo>> reply = *unitsWatcher;
+        unitsWatcher->deleteLater();
 
-    if (unitsRes.exitCode != 0 && filesRes.exitCode != 0) {
-        const QString err = !unitsRes.stdErr.trimmed().isEmpty()
-            ? unitsRes.stdErr.trimmed()
-            : filesRes.stdErr.trimmed();
-        setLastError(err.isEmpty() ? QStringLiteral("Failed to query systemd --user") : err);
+        if (reply.isError()) {
+            m_refreshError = reply.error().message();
+        } else {
+            m_refreshUnitsOk = true;
+            m_pendingUnits = unitsFromDBus(reply.value());
+        }
+
+        if (--m_refreshPendingCalls == 0) {
+            finishRefresh();
+        }
+    });
+
+    QDBusMessage listFilesMsg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        QStringLiteral("ListUnitFiles"));
+    auto *filesWatcher = new QDBusPendingCallWatcher(bus.asyncCall(listFilesMsg), this);
+    connect(filesWatcher, &QDBusPendingCallWatcher::finished,
+            this, [this, filesWatcher]() {
+        const QDBusPendingReply<QList<SystemdUnitFileInfo>> reply = *filesWatcher;
+        filesWatcher->deleteLater();
+
+        if (reply.isError()) {
+            if (m_refreshError.isEmpty()) {
+                m_refreshError = reply.error().message();
+            }
+        } else {
+            m_refreshFilesOk = true;
+            m_pendingUnitFiles = unitFilesFromDBus(reply.value(), &m_pendingFragmentPaths);
+        }
+
+        if (--m_refreshPendingCalls == 0) {
+            finishRefresh();
+        }
+    });
+}
+
+void SystemdUserManager::finishRefresh()
+{
+    m_refreshInProgress = false;
+
+    if (!m_refreshUnitsOk && !m_refreshFilesOk) {
+        setLastError(m_refreshError.isEmpty()
+                         ? QStringLiteral("Failed to query systemd --user")
+                         : m_refreshError);
     }
 
-    const QVector<ServiceUnit> loaded = parseListUnitsOutput(unitsRes.stdOut);
-    const QMap<QString, QString> files = parseListUnitFilesOutput(filesRes.stdOut);
-    QVector<ServiceUnit> merged = mergeUnits(loaded, files);
+    QVector<ServiceUnit> merged = mergeUnits(m_pendingUnits, m_pendingUnitFiles);
 
-    const QString iconDir = QStringLiteral("/usr/share/icons/hicolor/128x128/apps");
-    const QStringList installedIcons = scanInstalledAppIcons(iconDir);
+    if (m_metadataDirty || !m_iconsScanned) {
+        m_cachedInstalledIcons = scanInstalledAppIcons(kIconDir);
+        m_iconsScanned = true;
+        m_metaCache.clear();
+        m_metadataDirty = false;
+    }
 
     for (ServiceUnit &unit : merged) {
-        const QString path = findUnitFilePath(unit.unitName);
+        const auto cachedIt = m_metaCache.constFind(unit.unitName);
+        if (cachedIt != m_metaCache.constEnd()) {
+            unit.fragmentPath = cachedIt->fragmentPath;
+            unit.isToy = cachedIt->isToy;
+            unit.iconSource = cachedIt->iconSource;
+            if (unit.description.isEmpty()) {
+                unit.description = cachedIt->description;
+            }
+            continue;
+        }
+
+        QString path = m_pendingFragmentPaths.value(unit.unitName);
+        if (path.isEmpty()) {
+            path = findUnitFilePath(unit.unitName);
+        }
         unit.fragmentPath = path;
         const QString content = readUnitFileText(path);
         if (unit.description.isEmpty() && !content.isEmpty()) {
             unit.description = extractDescriptionFromUnitFile(content);
         }
-        unit.isToy = isToyUnit(unit.unitName, content, installedIcons);
-        unit.iconSource = resolveUnitIcon(unit.unitName, unit.isToy, installedIcons, iconDir);
+        unit.isToy = isToyUnit(unit.unitName, content, m_cachedInstalledIcons);
+        unit.iconSource = resolveUnitIcon(unit.unitName, unit.isToy, m_cachedInstalledIcons, kIconDir);
+
+        UnitMetaCache entry;
+        entry.fragmentPath = unit.fragmentPath;
+        entry.isToy = unit.isToy;
+        entry.iconSource = unit.iconSource;
+        entry.description = unit.description;
+        m_metaCache.insert(unit.unitName, entry);
     }
 
     m_model->setAllServices(merged);
@@ -526,98 +991,351 @@ void SystemdUserManager::refresh()
                          .arg(m_model->totalCount()));
     setBusy(false);
     emit refreshCompleted();
+
+    if (m_refreshQueued) {
+        m_refreshQueued = false;
+        refresh();
+    }
 }
 
-bool SystemdUserManager::runUnitControlAction(const QString &unitName,
-                                              const QString &action,
-                                              const QStringList &args)
+void SystemdUserManager::completeServiceAction(const QString &unitName,
+                                               const QString &action,
+                                               bool success,
+                                               const QString &detail)
 {
-    if (unitName.trimmed().isEmpty()) {
-        return false;
+    QString msg;
+    if (success) {
+        msg = QStringLiteral("%1: %2 succeeded").arg(unitName, action);
+    } else if (!detail.isEmpty()) {
+        msg = QStringLiteral("%1: %2 failed (%3)").arg(unitName, action, detail);
+    } else {
+        msg = QStringLiteral("%1: %2 failed").arg(unitName, action);
     }
 
-    setBusy(true);
-    setLastError(QString());
-
-    const CommandResult res = runCommand(QStringLiteral("systemctl"), args);
-    const bool ok = (res.exitCode == 0);
-    const QString msg = ok
-        ? QStringLiteral("%1: %2 succeeded").arg(unitName, action)
-        : (res.stdErr.trimmed().isEmpty()
-               ? QStringLiteral("%1: %2 failed").arg(unitName, action)
-               : res.stdErr.trimmed());
-
-    if (!ok) {
+    if (!success) {
         setLastError(msg);
     }
     setStatusMessage(msg);
     setBusy(false);
 
     refresh();
-    emit serviceActionCompleted(unitName, action, ok, msg);
-    return ok;
+    emit serviceActionCompleted(unitName, action, success, msg);
 }
 
-bool SystemdUserManager::startService(const QString &unitName)
+void SystemdUserManager::runUnitControlAction(const QString &unitName,
+                                              const QString &action,
+                                              const QString &dbusMethod)
 {
-    return runUnitControlAction(
-        unitName,
-        QStringLiteral("start"),
-        { QStringLiteral("--user"), QStringLiteral("start"), unitName });
+    if (unitName.trimmed().isEmpty()) {
+        return;
+    }
+
+    setBusy(true);
+    setLastError(QString());
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        dbusMethod);
+    msg << unitName << QStringLiteral("replace");
+
+    auto *watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(msg), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished,
+            this, [this, watcher, unitName, action]() {
+        const QDBusPendingReply<QDBusObjectPath> reply = *watcher;
+        watcher->deleteLater();
+
+        if (reply.isError()) {
+            const QString errMsg = reply.error().message().trimmed().isEmpty()
+                ? QStringLiteral("%1: %2 failed").arg(unitName, action)
+                : reply.error().message().trimmed();
+            setLastError(errMsg);
+            setStatusMessage(errMsg);
+            setBusy(false);
+            refresh();
+            emit serviceActionCompleted(unitName, action, false, errMsg);
+            return;
+        }
+
+        const QString jobPath = reply.value().path();
+        if (jobPath.isEmpty() || jobPath == QLatin1String("/")) {
+            completeServiceAction(unitName, action, true);
+            return;
+        }
+
+        if (m_recentCompletedJobs.contains(jobPath)) {
+            const QString result = m_recentCompletedJobs.take(jobPath);
+            completeServiceAction(unitName,
+                                  action,
+                                  result == QLatin1String("done"),
+                                  result);
+            return;
+        }
+
+        m_pendingJobs.insert(jobPath, PendingJob{unitName, action});
+
+        // Safety fallback in case JobRemoved is missed (e.g. if Subscribe failed).
+        QTimer::singleShot(8000, this, [this, jobPath]() {
+            if (!m_pendingJobs.contains(jobPath)) {
+                return;
+            }
+            const PendingJob job = m_pendingJobs.take(jobPath);
+            completeServiceAction(job.unitName, job.action, true);
+        });
+    });
 }
 
-bool SystemdUserManager::stopService(const QString &unitName)
+void SystemdUserManager::startService(const QString &unitName)
 {
-    return runUnitControlAction(
-        unitName,
-        QStringLiteral("stop"),
-        { QStringLiteral("--user"), QStringLiteral("stop"), unitName });
+    runUnitControlAction(unitName, QStringLiteral("start"), QStringLiteral("StartUnit"));
 }
 
-bool SystemdUserManager::restartService(const QString &unitName)
+void SystemdUserManager::stopService(const QString &unitName)
 {
-    return runUnitControlAction(
-        unitName,
-        QStringLiteral("restart"),
-        { QStringLiteral("--user"), QStringLiteral("restart"), unitName });
+    runUnitControlAction(unitName, QStringLiteral("stop"), QStringLiteral("StopUnit"));
 }
 
-bool SystemdUserManager::setServiceEnabled(const QString &unitName, bool enabled)
+void SystemdUserManager::restartService(const QString &unitName)
 {
+    runUnitControlAction(unitName, QStringLiteral("restart"), QStringLiteral("RestartUnit"));
+}
+
+void SystemdUserManager::setServiceEnabled(const QString &unitName, bool enabled)
+{
+    if (unitName.trimmed().isEmpty()) {
+        return;
+    }
+
     const QString action = enabled ? QStringLiteral("enable") : QStringLiteral("disable");
-    return runUnitControlAction(
-        unitName,
-        action,
-        { QStringLiteral("--user"), action, unitName });
-}
+    setBusy(true);
+    setLastError(QString());
 
-QVariantMap SystemdUserManager::getUnitDetails(const QString &unitName)
-{
-    if (unitName.trimmed().isEmpty()) {
-        return QVariantMap();
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        enabled ? QStringLiteral("EnableUnitFiles") : QStringLiteral("DisableUnitFiles"));
+    if (enabled) {
+        msg << QStringList{unitName} << false << true;
+    } else {
+        msg << QStringList{unitName} << false;
     }
 
-    const CommandResult res = runCommand(
-        QStringLiteral("systemctl"),
-        { QStringLiteral("--user"),
-          QStringLiteral("show"),
-          unitName,
-          QStringLiteral("--property=Id,Description,LoadState,ActiveState,SubState,"
-                         "UnitFileState,FragmentPath,ExecStart,MainPID,ActiveEnterTimestamp"),
-          QStringLiteral("--no-pager") });
+    auto *watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(msg), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished,
+            this, [this, watcher, unitName, action]() {
+        const QDBusMessage reply = watcher->reply();
+        watcher->deleteLater();
 
-    if (res.exitCode != 0 && res.stdOut.trimmed().isEmpty()) {
-        setLastError(res.stdErr.trimmed());
-        return QVariantMap();
-    }
+        if (reply.type() == QDBusMessage::ErrorMessage) {
+            const QString errMsg = reply.errorMessage().trimmed().isEmpty()
+                ? QStringLiteral("%1: %2 failed").arg(unitName, action)
+                : reply.errorMessage().trimmed();
+            setLastError(errMsg);
+            setStatusMessage(errMsg);
+            setBusy(false);
+            refresh();
+            emit serviceActionCompleted(unitName, action, false, errMsg);
+            return;
+        }
 
-    return parseShowOutput(res.stdOut);
+        // Reload systemd unit state so UnitFileState reflects enable/disable changes.
+        QDBusMessage reloadMsg = QDBusMessage::createMethodCall(
+            kSystemdService,
+            kSystemdManagerPath,
+            kSystemdManagerInterface,
+            QStringLiteral("Reload"));
+        auto *reloadWatcher = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(reloadMsg), this);
+        connect(reloadWatcher, &QDBusPendingCallWatcher::finished,
+                this, [this, reloadWatcher, unitName, action]() {
+            const QDBusMessage reloadReply = reloadWatcher->reply();
+            reloadWatcher->deleteLater();
+
+            const bool ok = (reloadReply.type() != QDBusMessage::ErrorMessage);
+            m_metadataDirty = true;
+            if (!ok) {
+                const QString errMsg = reloadReply.errorMessage().trimmed().isEmpty()
+                    ? QStringLiteral("%1: %2 failed").arg(unitName, action)
+                    : reloadReply.errorMessage().trimmed();
+                setLastError(errMsg);
+                setStatusMessage(errMsg);
+                setBusy(false);
+                refresh();
+                emit serviceActionCompleted(unitName, action, false, errMsg);
+                return;
+            }
+
+            completeServiceAction(unitName, action, true);
+        });
+    });
 }
 
-QString SystemdUserManager::getJournalLogs(const QString &unitName, int maxLines)
+void SystemdUserManager::getUnitDetails(const QString &unitName)
 {
     if (unitName.trimmed().isEmpty()) {
-        return QStringLiteral("No journal logs found for this unit.");
+        emit unitDetailsLoaded(unitName, QVariantMap());
+        return;
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusMessage loadMsg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        QStringLiteral("LoadUnit"));
+    loadMsg << unitName;
+
+    auto *loadWatcher = new QDBusPendingCallWatcher(bus.asyncCall(loadMsg), this);
+    connect(loadWatcher, &QDBusPendingCallWatcher::finished,
+            this, [this, loadWatcher, unitName]() {
+        const QDBusPendingReply<QDBusObjectPath> reply = *loadWatcher;
+        loadWatcher->deleteLater();
+
+        if (reply.isError()) {
+            setLastError(reply.error().message().trimmed());
+            emit unitDetailsLoaded(unitName, QVariantMap());
+            return;
+        }
+
+        const QString unitPath = reply.value().path();
+        if (unitPath.isEmpty()) {
+            emit unitDetailsLoaded(unitName, QVariantMap());
+            return;
+        }
+
+        struct UnitDetailsRequest {
+            QString unitName;
+            QVariantMap unitProps;
+            QVariantMap serviceProps;
+            int remaining = 2;
+            bool hadError = false;
+            QString errorMessage;
+        };
+
+        auto req = std::make_shared<UnitDetailsRequest>();
+        req->unitName = unitName;
+
+        QDBusConnection sessionBus = QDBusConnection::sessionBus();
+
+        QDBusMessage unitPropsMsg = QDBusMessage::createMethodCall(
+            kSystemdService,
+            unitPath,
+            kDBusPropertiesInterface,
+            QStringLiteral("GetAll"));
+        unitPropsMsg << QString(kSystemdUnitInterface);
+
+        auto *unitPropsWatcher = new QDBusPendingCallWatcher(
+            sessionBus.asyncCall(unitPropsMsg), this);
+        connect(unitPropsWatcher, &QDBusPendingCallWatcher::finished,
+                this, [this, unitPropsWatcher, req]() {
+            const QDBusPendingReply<QVariantMap> propsReply = *unitPropsWatcher;
+            unitPropsWatcher->deleteLater();
+
+            if (propsReply.isError()) {
+                req->hadError = true;
+                req->errorMessage = propsReply.error().message().trimmed();
+            } else {
+                req->unitProps = propsReply.value();
+            }
+
+            if (--req->remaining == 0) {
+                if (req->unitProps.isEmpty() && req->hadError) {
+                    setLastError(req->errorMessage);
+                    emit unitDetailsLoaded(req->unitName, QVariantMap());
+                } else {
+                    emit unitDetailsLoaded(
+                        req->unitName,
+                        buildUnitDetailsMap(req->unitProps, req->serviceProps));
+                }
+            }
+        });
+
+        QDBusMessage servicePropsMsg = QDBusMessage::createMethodCall(
+            kSystemdService,
+            unitPath,
+            kDBusPropertiesInterface,
+            QStringLiteral("GetAll"));
+        servicePropsMsg << QString(kSystemdServiceInterface);
+
+        auto *servicePropsWatcher = new QDBusPendingCallWatcher(
+            sessionBus.asyncCall(servicePropsMsg), this);
+        connect(servicePropsWatcher, &QDBusPendingCallWatcher::finished,
+                this, [this, servicePropsWatcher, req]() {
+            const QDBusPendingReply<QVariantMap> propsReply = *servicePropsWatcher;
+            servicePropsWatcher->deleteLater();
+
+            if (propsReply.isError()) {
+                req->hadError = true;
+                if (req->errorMessage.isEmpty()) {
+                    req->errorMessage = propsReply.error().message().trimmed();
+                }
+            } else {
+                req->serviceProps = propsReply.value();
+            }
+
+            if (--req->remaining == 0) {
+                if (req->unitProps.isEmpty() && req->hadError) {
+                    setLastError(req->errorMessage);
+                    emit unitDetailsLoaded(req->unitName, QVariantMap());
+                } else {
+                    emit unitDetailsLoaded(
+                        req->unitName,
+                        buildUnitDetailsMap(req->unitProps, req->serviceProps));
+                }
+            }
+        });
+    });
+}
+
+void SystemdUserManager::startFallbackJournalQuery(const QString &unitName, int maxLines)
+{
+    auto *fallback = new QProcess(this);
+    auto completed = std::make_shared<bool>(false);
+
+    connect(fallback,
+            static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+            this,
+            [this, fallback, completed, unitName](int, QProcess::ExitStatus) {
+        if (*completed) {
+            return;
+        }
+        *completed = true;
+        const QString cleaned = cleanJournalOutput(
+            QString::fromUtf8(fallback->readAllStandardOutput()));
+        fallback->deleteLater();
+        emit journalLogsLoaded(unitName, cleaned);
+    });
+
+    connect(fallback,
+            static_cast<void (QProcess::*)(QProcess::ProcessError)>(&QProcess::error),
+            this,
+            [this, fallback, completed, unitName](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart || *completed) {
+            return;
+        }
+        *completed = true;
+        fallback->deleteLater();
+        emit journalLogsLoaded(unitName, QStringLiteral("No journal logs found for this unit."));
+    });
+
+    fallback->start(QStringLiteral("journalctl"),
+                    { QStringLiteral("--user"),
+                      QStringLiteral("-u"),
+                      unitName,
+                      QStringLiteral("-n"),
+                      QString::number(maxLines),
+                      QStringLiteral("--no-pager") });
+}
+
+void SystemdUserManager::getJournalLogs(const QString &unitName, int maxLines)
+{
+    if (unitName.trimmed().isEmpty()) {
+        emit journalLogsLoaded(unitName, QStringLiteral("No journal logs found for this unit."));
+        return;
     }
 
     const int lines = qBound(1, maxLines, 500);
@@ -625,29 +1343,48 @@ QString SystemdUserManager::getJournalLogs(const QString &unitName, int maxLines
     const QString unitMatchArg = QStringLiteral("_SYSTEMD_USER_UNIT=%1").arg(unitName);
 
     // Sailfish OS uses SplitMode=none in /etc/systemd/journald.conf, so query
-    // the unified journal by _UID and _SYSTEMD_USER_UNIT first.
-    const CommandResult primary = runCommand(
-        QStringLiteral("journalctl"),
-        { uidArg,
-          unitMatchArg,
-          QStringLiteral("-n"),
-          QString::number(lines),
-          QStringLiteral("--no-pager") });
+    // the unified journal by _UID and _SYSTEMD_USER_UNIT first asynchronously.
+    auto *primary = new QProcess(this);
+    auto completed = std::make_shared<bool>(false);
 
-    const QString cleanedPrimary = cleanJournalOutput(primary.stdOut);
-    if (primary.exitCode == 0
-        && cleanedPrimary != QLatin1String("No journal logs found for this unit.")) {
-        return cleanedPrimary;
-    }
+    connect(primary,
+            static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+            this,
+            [this, primary, completed, unitName, lines](int exitCode, QProcess::ExitStatus exitStatus) {
+        if (*completed) {
+            return;
+        }
+        *completed = true;
+        const QString cleaned = cleanJournalOutput(
+            QString::fromUtf8(primary->readAllStandardOutput()));
+        primary->deleteLater();
 
-    const CommandResult fallback = runCommand(
-        QStringLiteral("journalctl"),
-        { QStringLiteral("--user"),
-          QStringLiteral("-u"),
-          unitName,
-          QStringLiteral("-n"),
-          QString::number(lines),
-          QStringLiteral("--no-pager") });
+        if (exitStatus == QProcess::NormalExit
+            && exitCode == 0
+            && cleaned != QLatin1String("No journal logs found for this unit.")) {
+            emit journalLogsLoaded(unitName, cleaned);
+            return;
+        }
 
-    return cleanJournalOutput(fallback.stdOut);
+        startFallbackJournalQuery(unitName, lines);
+    });
+
+    connect(primary,
+            static_cast<void (QProcess::*)(QProcess::ProcessError)>(&QProcess::error),
+            this,
+            [this, primary, completed, unitName, lines](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart || *completed) {
+            return;
+        }
+        *completed = true;
+        primary->deleteLater();
+        startFallbackJournalQuery(unitName, lines);
+    });
+
+    primary->start(QStringLiteral("journalctl"),
+                   { uidArg,
+                     unitMatchArg,
+                     QStringLiteral("-n"),
+                     QString::number(lines),
+                     QStringLiteral("--no-pager") });
 }

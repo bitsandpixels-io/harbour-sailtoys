@@ -67,4 +67,6 @@ private:
     QVector<ServiceUnit> m_visibleUnits;
     QString m_filterMode;
     QString m_searchQuery;
+    int m_lastTotalCount = 0;
+    int m_lastToyCount = 0;
 };

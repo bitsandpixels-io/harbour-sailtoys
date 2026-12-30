@@ -195,8 +195,40 @@ QVector<ServiceUnit> ServiceModel::filterAndSort(const QVector<ServiceUnit> &uni
 
 void ServiceModel::rebuildVisible()
 {
-    beginResetModel();
-    m_visibleUnits = filterAndSort(m_allUnits, m_filterMode, m_searchQuery);
-    endResetModel();
-    emit countChanged();
+    const QVector<ServiceUnit> nextVisible = filterAndSort(m_allUnits, m_filterMode, m_searchQuery);
+    const int prevVisibleCount = m_visibleUnits.size();
+
+    bool sameOrderAndIds = (nextVisible.size() == m_visibleUnits.size());
+    if (sameOrderAndIds) {
+        for (int i = 0; i < nextVisible.size(); ++i) {
+            if (nextVisible.at(i).unitName != m_visibleUnits.at(i).unitName) {
+                sameOrderAndIds = false;
+                break;
+            }
+        }
+    }
+
+    if (sameOrderAndIds) {
+        for (int row = 0; row < nextVisible.size(); ++row) {
+            if (m_visibleUnits.at(row) != nextVisible.at(row)) {
+                m_visibleUnits[row] = nextVisible.at(row);
+                const QModelIndex idx = index(row);
+                emit dataChanged(idx, idx);
+            }
+        }
+    } else {
+        beginResetModel();
+        m_visibleUnits = nextVisible;
+        endResetModel();
+    }
+
+    const int nextTotal = totalCount();
+    const int nextToy = toyCount();
+    if (prevVisibleCount != m_visibleUnits.size()
+        || m_lastTotalCount != nextTotal
+        || m_lastToyCount != nextToy) {
+        m_lastTotalCount = nextTotal;
+        m_lastToyCount = nextToy;
+        emit countChanged();
+    }
 }

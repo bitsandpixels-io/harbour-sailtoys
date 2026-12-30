@@ -34,6 +34,7 @@ include(FindPkgConfig)
 
 find_package(Qt5 COMPONENTS
     Core
+    DBus
     Gui
     Qml
     Quick
@@ -57,6 +58,7 @@ target_include_directories(sailtoys_core PUBLIC
 
 target_link_libraries(sailtoys_core PUBLIC
     Qt5::Core
+    Qt5::DBus
     Qt5::Gui
     Qt5::Qml
     Qt5::Quick

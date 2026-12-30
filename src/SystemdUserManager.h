@@ -3,11 +3,63 @@
 #include "ServiceModel.h"
 #include "ServiceUnit.h"
 
+#include <QDBusArgument>
+#include <QDBusObjectPath>
+#include <QHash>
+#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QStringList>
 #include <QVariantMap>
 #include <QVector>
+
+class QTimer;
+
+struct SystemdUnitInfo
+{
+    QString id;
+    QString description;
+    QString loadState;
+    QString activeState;
+    QString subState;
+    QString following;
+    QDBusObjectPath unitPath;
+    quint32 jobId = 0;
+    QString jobType;
+    QDBusObjectPath jobPath;
+};
+
+struct SystemdUnitFileInfo
+{
+    QString unitFilePath;
+    QString state;
+};
+
+struct SystemdExecStartEntry
+{
+    QString path;
+    QStringList argv;
+    bool ignoreErrors = false;
+    quint64 startTimestamp = 0;
+    quint64 startTimestampMonotonic = 0;
+    quint64 exitTimestamp = 0;
+    quint64 exitTimestampMonotonic = 0;
+    quint32 pid = 0;
+    qint32 exitCode = 0;
+    qint32 exitStatus = 0;
+};
+
+Q_DECLARE_METATYPE(SystemdUnitInfo)
+Q_DECLARE_METATYPE(SystemdUnitFileInfo)
+Q_DECLARE_METATYPE(SystemdExecStartEntry)
+Q_DECLARE_METATYPE(QList<SystemdExecStartEntry>)
+
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdUnitInfo &unit);
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdUnitInfo &unit);
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdUnitFileInfo &file);
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdUnitFileInfo &file);
+QDBusArgument &operator<<(QDBusArgument &argument, const SystemdExecStartEntry &entry);
+const QDBusArgument &operator>>(const QDBusArgument &argument, SystemdExecStartEntry &entry);
 
 class SystemdUserManager : public QObject
 {
@@ -16,30 +68,43 @@ class SystemdUserManager : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(bool appActive READ appActive WRITE setAppActive NOTIFY appActiveChanged)
 
 public:
     explicit SystemdUserManager(QObject *parent = nullptr);
+    ~SystemdUserManager() override;
 
     ServiceModel *serviceModel() const;
     bool busy() const;
     QString lastError() const;
     QString statusMessage() const;
+    bool appActive() const;
+    void setAppActive(bool active);
+
+    bool pendingRefresh() const;
+    bool metadataDirty() const;
 
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE bool startService(const QString &unitName);
-    Q_INVOKABLE bool stopService(const QString &unitName);
-    Q_INVOKABLE bool restartService(const QString &unitName);
-    Q_INVOKABLE bool setServiceEnabled(const QString &unitName, bool enabled);
-    Q_INVOKABLE QVariantMap getUnitDetails(const QString &unitName);
-    Q_INVOKABLE QString getJournalLogs(const QString &unitName, int maxLines = 80);
+    Q_INVOKABLE void startService(const QString &unitName);
+    Q_INVOKABLE void stopService(const QString &unitName);
+    Q_INVOKABLE void restartService(const QString &unitName);
+    Q_INVOKABLE void setServiceEnabled(const QString &unitName, bool enabled);
+    Q_INVOKABLE void getUnitDetails(const QString &unitName);
+    Q_INVOKABLE void getJournalLogs(const QString &unitName, int maxLines = 80);
 
     // Pure static parsing & classification helpers (deterministically unit-testable)
     static QString formatDisplayName(const QString &unitName);
     static QVector<ServiceUnit> parseListUnitsOutput(const QString &output);
     static QMap<QString, QString> parseListUnitFilesOutput(const QString &output);
+    static QVector<ServiceUnit> unitsFromDBus(const QList<SystemdUnitInfo> &dbusUnits);
+    static QMap<QString, QString> unitFilesFromDBus(const QList<SystemdUnitFileInfo> &dbusFiles,
+                                                    QMap<QString, QString> *fragmentPathsOut = nullptr);
     static QVector<ServiceUnit> mergeUnits(const QVector<ServiceUnit> &loadedUnits,
                                            const QMap<QString, QString> &unitFiles);
     static QVariantMap parseShowOutput(const QString &output);
+    static QVariantMap buildUnitDetailsMap(const QVariantMap &unitProps,
+                                             const QVariantMap &serviceProps);
+    static QString parseExecStartVariant(const QVariant &value);
     static QStringList iconCandidatesForUnit(const QString &unitName);
     static bool isToyUnit(const QString &unitName,
                           const QString &unitFileContent = QString(),
@@ -54,27 +119,50 @@ signals:
     void busyChanged();
     void lastErrorChanged();
     void statusMessageChanged();
+    void appActiveChanged();
     void refreshCompleted();
+    void unitDetailsLoaded(const QString &unitName, const QVariantMap &details);
+    void journalLogsLoaded(const QString &unitName, const QString &logs);
     void serviceActionCompleted(const QString &unitName,
                                 const QString &action,
                                 bool success,
                                 const QString &message);
 
+private slots:
+    void onUnitNew(const QString &unitName, const QDBusObjectPath &unitPath);
+    void onUnitRemoved(const QString &unitName, const QDBusObjectPath &unitPath);
+    void onJobRemoved(uint id,
+                      const QDBusObjectPath &jobPath,
+                      const QString &unitName,
+                      const QString &result);
+    void onUnitFilesChanged();
+
 private:
-    struct CommandResult {
-        int exitCode = -1;
-        QString stdOut;
-        QString stdErr;
-        bool timedOut = false;
-        bool started = false;
+    struct UnitMetaCache {
+        QString fragmentPath;
+        bool isToy = false;
+        QString iconSource;
+        QString description;
     };
 
-    CommandResult runCommand(const QString &program,
-                             const QStringList &args,
-                             int timeoutMs = 8000) const;
-    bool runUnitControlAction(const QString &unitName,
+    struct PendingJob {
+        QString unitName;
+        QString action;
+    };
+
+    void registerDBusMetaTypes();
+    void subscribeToSystemd();
+    void scheduleRefresh();
+    void finishRefresh();
+    void runUnitControlAction(const QString &unitName,
                               const QString &action,
-                              const QStringList &args);
+                              const QString &dbusMethod);
+    void completeServiceAction(const QString &unitName,
+                               const QString &action,
+                               bool success,
+                               const QString &detail = QString());
+    void startFallbackJournalQuery(const QString &unitName, int maxLines);
+
     void setBusy(bool busy);
     void setLastError(const QString &error);
     void setStatusMessage(const QString &message);
@@ -85,7 +173,28 @@ private:
     static QString extractDescriptionFromUnitFile(const QString &content);
 
     ServiceModel *m_model;
+    QTimer *m_refreshCoalesceTimer;
     bool m_busy = false;
+    bool m_appActive = true;
+    bool m_pendingRefresh = false;
+    bool m_metadataDirty = true;
+    bool m_iconsScanned = false;
     QString m_lastError;
     QString m_statusMessage;
+
+    QStringList m_cachedInstalledIcons;
+    QHash<QString, UnitMetaCache> m_metaCache;
+
+    bool m_refreshInProgress = false;
+    bool m_refreshQueued = false;
+    int m_refreshPendingCalls = 0;
+    bool m_refreshUnitsOk = false;
+    bool m_refreshFilesOk = false;
+    QString m_refreshError;
+    QVector<ServiceUnit> m_pendingUnits;
+    QMap<QString, QString> m_pendingUnitFiles;
+    QMap<QString, QString> m_pendingFragmentPaths;
+
+    QHash<QString, PendingJob> m_pendingJobs;
+    QHash<QString, QString> m_recentCompletedJobs;
 };

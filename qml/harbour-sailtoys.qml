@@ -12,6 +12,12 @@ ApplicationWindow {
     cover: Qt.resolvedUrl("cover/CoverPage.qml")
     allowedOrientations: defaultAllowedOrientations
 
+    Binding {
+        target: systemdManager
+        property: "appActive"
+        value: Qt.application.active
+    }
+
     Connections {
         target: systemdManager
         onServiceActionCompleted: {

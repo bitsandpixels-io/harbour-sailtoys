@@ -265,6 +265,171 @@ private slots:
                  QStringLiteral("Dec 30 16:45:01 Sailfish sh[123]: SAILTOYS_MARKER_OK\n"
                                 "Dec 30 16:45:02 Sailfish sh[123]: running"));
     }
+
+    void updatesServiceModelIncrementallyWithoutReset()
+    {
+        ServiceUnit toyUnit;
+        toyUnit.unitName = QStringLiteral("harbour-sailtoys-alpha.service");
+        toyUnit.displayName = QStringLiteral("alpha");
+        toyUnit.description = QStringLiteral("Alpha Toy");
+        toyUnit.loadState = QStringLiteral("loaded");
+        toyUnit.activeState = QStringLiteral("active");
+        toyUnit.subState = QStringLiteral("running");
+        toyUnit.unitFileState = QStringLiteral("enabled");
+        toyUnit.isToy = true;
+
+        ServiceUnit regularUnit;
+        regularUnit.unitName = QStringLiteral("dbus.service");
+        regularUnit.displayName = QStringLiteral("dbus");
+        regularUnit.description = QStringLiteral("Message Bus");
+        regularUnit.loadState = QStringLiteral("loaded");
+        regularUnit.activeState = QStringLiteral("active");
+        regularUnit.subState = QStringLiteral("running");
+        regularUnit.unitFileState = QStringLiteral("static");
+        regularUnit.isToy = false;
+
+        ServiceModel model;
+        QSignalSpy resetSpy(&model, SIGNAL(modelReset()));
+        QSignalSpy dataChangedSpy(&model, SIGNAL(dataChanged(QModelIndex,QModelIndex,QVector<int>)));
+        QSignalSpy countSpy(&model, SIGNAL(countChanged()));
+
+        // Initial population -> resets model once
+        model.setAllServices({ regularUnit, toyUnit });
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(countSpy.count(), 1);
+
+        // Identical update -> neither modelReset nor dataChanged nor countChanged
+        model.setAllServices({ regularUnit, toyUnit });
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(countSpy.count(), 1);
+
+        // Only state of toyUnit changes (row 0 since toys sort first) -> dataChanged only, no reset
+        toyUnit.activeState = QStringLiteral("inactive");
+        toyUnit.subState = QStringLiteral("dead");
+        model.setAllServices({ regularUnit, toyUnit });
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(countSpy.count(), 1);
+        const QModelIndex changedTopLeft = dataChangedSpy.at(0).at(0).toModelIndex();
+        QCOMPARE(changedTopLeft.row(), 0);
+        QCOMPARE(model.get(0).value(QStringLiteral("activeState")).toString(),
+                 QStringLiteral("inactive"));
+
+        // Adding a new unit changes membership -> triggers modelReset and countChanged
+        ServiceUnit addedUnit;
+        addedUnit.unitName = QStringLiteral("pulseaudio.service");
+        addedUnit.displayName = QStringLiteral("pulseaudio");
+        addedUnit.activeState = QStringLiteral("active");
+        addedUnit.subState = QStringLiteral("running");
+        model.setAllServices({ regularUnit, toyUnit, addedUnit });
+        QCOMPARE(resetSpy.count(), 2);
+        QCOMPARE(countSpy.count(), 2);
+        QCOMPARE(model.rowCount(), 3);
+    }
+
+    void convertsDBusStructsAndBuildsUnitDetails()
+    {
+        SystemdUnitInfo serviceInfo;
+        serviceInfo.id = QStringLiteral("harbour-sailtoys-testdummy.service");
+        serviceInfo.description = QStringLiteral("Dummy Service");
+        serviceInfo.loadState = QStringLiteral("loaded");
+        serviceInfo.activeState = QStringLiteral("active");
+        serviceInfo.subState = QStringLiteral("running");
+
+        SystemdUnitInfo socketInfo;
+        socketInfo.id = QStringLiteral("dbus.socket");
+        socketInfo.loadState = QStringLiteral("loaded");
+        socketInfo.activeState = QStringLiteral("active");
+        socketInfo.subState = QStringLiteral("listening");
+
+        const QVector<ServiceUnit> units =
+            SystemdUserManager::unitsFromDBus({ serviceInfo, socketInfo });
+        QCOMPARE(units.size(), 1);
+        QCOMPARE(units.at(0).unitName, QStringLiteral("harbour-sailtoys-testdummy.service"));
+        QCOMPARE(units.at(0).displayName, QStringLiteral("testdummy"));
+
+        SystemdUnitFileInfo file1{
+            QStringLiteral("/home/defaultuser/.config/systemd/user/harbour-sailtoys-testdummy.service"),
+            QStringLiteral("enabled")
+        };
+        SystemdUnitFileInfo templateFile{
+            QStringLiteral("/usr/lib/systemd/user/worker@.service"),
+            QStringLiteral("static")
+        };
+        QMap<QString, QString> fragmentPaths;
+        const QMap<QString, QString> unitFiles =
+            SystemdUserManager::unitFilesFromDBus({ file1, templateFile }, &fragmentPaths);
+        QCOMPARE(unitFiles.size(), 1);
+        QCOMPARE(unitFiles.value(QStringLiteral("harbour-sailtoys-testdummy.service")),
+                 QStringLiteral("enabled"));
+        QCOMPARE(fragmentPaths.value(QStringLiteral("harbour-sailtoys-testdummy.service")),
+                 QStringLiteral("/home/defaultuser/.config/systemd/user/harbour-sailtoys-testdummy.service"));
+
+        SystemdExecStartEntry execEntry;
+        execEntry.path = QStringLiteral("/bin/sh");
+        execEntry.argv = QStringList{ QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("echo ok") };
+
+        QVariantMap unitProps;
+        unitProps.insert(QStringLiteral("Id"), QStringLiteral("harbour-sailtoys-testdummy.service"));
+        unitProps.insert(QStringLiteral("Description"), QStringLiteral("Dummy Service"));
+        unitProps.insert(QStringLiteral("LoadState"), QStringLiteral("loaded"));
+        unitProps.insert(QStringLiteral("ActiveState"), QStringLiteral("active"));
+        unitProps.insert(QStringLiteral("SubState"), QStringLiteral("running"));
+        unitProps.insert(QStringLiteral("UnitFileState"), QStringLiteral("enabled"));
+        unitProps.insert(QStringLiteral("FragmentPath"),
+                         QStringLiteral("/home/defaultuser/.config/systemd/user/harbour-sailtoys-testdummy.service"));
+        unitProps.insert(QStringLiteral("ActiveEnterTimestamp"), static_cast<quint64>(1798643528028916ULL));
+
+        QVariantMap serviceProps;
+        serviceProps.insert(QStringLiteral("MainPID"), static_cast<uint>(4321));
+        serviceProps.insert(QStringLiteral("ExecStart"),
+                            QVariant::fromValue(QList<SystemdExecStartEntry>{ execEntry }));
+
+        const QVariantMap details = SystemdUserManager::buildUnitDetailsMap(unitProps, serviceProps);
+        QCOMPARE(details.value(QStringLiteral("id")).toString(),
+                 QStringLiteral("harbour-sailtoys-testdummy.service"));
+        QCOMPARE(details.value(QStringLiteral("execStart")).toString(),
+                 QStringLiteral("/bin/sh -c echo ok"));
+        QCOMPARE(details.value(QStringLiteral("mainPid")).toInt(), 4321);
+        QVERIFY(!details.value(QStringLiteral("activeSince")).toString().isEmpty());
+        QCOMPARE(details.value(QStringLiteral("canToggleEnable")).toBool(), true);
+
+        unitProps.insert(QStringLiteral("UnitFileState"), QStringLiteral("static"));
+        unitProps.insert(QStringLiteral("ActiveEnterTimestamp"), static_cast<quint64>(0));
+        serviceProps.insert(QStringLiteral("MainPID"), static_cast<uint>(0));
+        const QVariantMap inactiveDetails =
+            SystemdUserManager::buildUnitDetailsMap(unitProps, serviceProps);
+        QCOMPARE(inactiveDetails.value(QStringLiteral("canToggleEnable")).toBool(), false);
+        QCOMPARE(inactiveDetails.value(QStringLiteral("activeSince")).toString(), QString());
+        QCOMPARE(inactiveDetails.value(QStringLiteral("mainPid")).toInt(), 0);
+    }
+
+    void gatesDBusSignalRefreshesWhileAppInactive()
+    {
+        SystemdUserManager manager;
+        QSignalSpy activeSpy(&manager, SIGNAL(appActiveChanged()));
+
+        QCOMPARE(manager.appActive(), true);
+        QCOMPARE(manager.pendingRefresh(), false);
+
+        manager.setAppActive(false);
+        QCOMPARE(activeSpy.count(), 1);
+        QCOMPARE(manager.appActive(), false);
+
+        // Simulate D-Bus UnitFilesChanged while app is minimized / screen off
+        QVERIFY(QMetaObject::invokeMethod(&manager, "onUnitFilesChanged", Qt::DirectConnection));
+        QCOMPARE(manager.metadataDirty(), true);
+        QCOMPARE(manager.pendingRefresh(), true);
+        QCOMPARE(manager.busy(), false);
+
+        // Resuming app clears pendingRefresh and triggers async refresh
+        manager.setAppActive(true);
+        QCOMPARE(activeSpy.count(), 2);
+        QCOMPARE(manager.appActive(), true);
+        QCOMPARE(manager.pendingRefresh(), false);
+    }
 };
 
 QTEST_MAIN(SystemdManagerTest)
