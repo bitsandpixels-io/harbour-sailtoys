@@ -430,6 +430,79 @@ private slots:
         QCOMPARE(manager.appActive(), true);
         QCOMPARE(manager.pendingRefresh(), false);
     }
+
+    void parsesDesktopEntriesAndResolvesToyUi()
+    {
+        const QString snapDesktop = QStringLiteral(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "X-Nemo-Application-Type=silica-qt5\n"
+            "Name=SnapShare\n"
+            "Exec=/usr/bin/harbour-sailtoys-snapshare %u\n"
+        );
+        const QVariantMap parsed = SystemdUserManager::parseDesktopEntry(snapDesktop);
+        QCOMPARE(parsed.value(QStringLiteral("valid")).toBool(), true);
+        QCOMPARE(parsed.value(QStringLiteral("program")).toString(),
+                 QStringLiteral("/usr/bin/harbour-sailtoys-snapshare"));
+        QCOMPARE(parsed.value(QStringLiteral("arguments")).toStringList(), QStringList());
+        QCOMPARE(parsed.value(QStringLiteral("appType")).toString(),
+                 QStringLiteral("silica-qt5"));
+        QCOMPARE(parsed.value(QStringLiteral("name")).toString(), QStringLiteral("SnapShare"));
+
+        const QString hiddenDesktop = QStringLiteral(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=HiddenApp\n"
+            "Exec=/usr/bin/hidden\n"
+            "NoDisplay=true\n"
+        );
+        QCOMPARE(SystemdUserManager::parseDesktopEntry(hiddenDesktop)
+                     .value(QStringLiteral("valid")).toBool(),
+                 false);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto writeFile = [&dir](const QString &name, const QString &text) {
+            QFile f(QDir(dir.path()).filePath(name));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write(text.toUtf8());
+            f.close();
+        };
+
+        writeFile(QStringLiteral("harbour-sailtoys-snapshare.desktop"), snapDesktop);
+        writeFile(QStringLiteral("harbour-sailtoys.desktop"), snapDesktop);
+        writeFile(QStringLiteral("harbour-hidden.desktop"), hiddenDesktop);
+
+        const QString resolvedSnap = SystemdUserManager::resolveDesktopFile(
+            QStringLiteral("harbour-sailtoys-snapshare-daemon.service"),
+            QString(),
+            QStringList{ dir.path() });
+        QCOMPARE(QFileInfo(resolvedSnap).fileName(),
+                 QStringLiteral("harbour-sailtoys-snapshare.desktop"));
+
+        // Must ignore NoDisplay=true and must never resolve SailToys' own desktop file.
+        QCOMPARE(SystemdUserManager::resolveDesktopFile(
+                     QStringLiteral("harbour-hidden.service"),
+                     QString(),
+                     QStringList{ dir.path() }),
+                 QString());
+        QCOMPARE(SystemdUserManager::resolveDesktopFile(
+                     QStringLiteral("harbour-sailtoys.service"),
+                     QString(),
+                     QStringList{ dir.path() }),
+                 QString());
+
+        // Explicit X-SailToys-Desktop override in the unit file works too.
+        const QString explicitUnit = QStringLiteral(
+            "[Unit]\nDescription=Custom\nX-SailToys-Desktop=harbour-sailtoys-snapshare\n");
+        const QString resolvedExplicit = SystemdUserManager::resolveDesktopFile(
+            QStringLiteral("custom-toy.service"),
+            explicitUnit,
+            QStringList{ dir.path() });
+        QCOMPARE(QFileInfo(resolvedExplicit).fileName(),
+                 QStringLiteral("harbour-sailtoys-snapshare.desktop"));
+    }
 };
 
 QTEST_MAIN(SystemdManagerTest)

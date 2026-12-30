@@ -26,9 +26,11 @@ public:
         UnitFileStateRole,
         FragmentPathRole,
         IconSourceRole,
+        DesktopFileRole,
         IsToyRole,
         IsActiveRole,
-        IsEnabledRole
+        IsEnabledRole,
+        HasUiRole
     };
 
     explicit ServiceModel(QObject *parent = nullptr);

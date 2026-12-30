@@ -107,6 +107,7 @@ Page {
                             unitName: model.unitName,
                             displayName: model.displayName,
                             iconSource: model.iconSource,
+                            desktopFile: model.desktopFile,
                             isToy: model.isToy
                         })
                     }

@@ -25,6 +25,8 @@ from sfdk_ui import APP_BIN, APP_NAME, EmulatorUI  # noqa: E402
 DUMMY_UNIT = "harbour-sailtoys-testdummy.service"
 DUMMY_UNIT_PATH = f"~/.config/systemd/user/{DUMMY_UNIT}"
 DUMMY_LOG_MARKER = "SAILTOYS_E2E_LOG_MARKER"
+SNAPSHARE_UNIT = "harbour-sailtoys-snapshare-daemon.service"
+SNAPSHARE_BIN = "harbour-sailtoys-snapshare"
 
 _OUT_DIR_ENV = os.environ.get("SAILTOYS_UI_OUT_DIR", "").strip()
 OUT_DIR = Path(_OUT_DIR_ENV) if _OUT_DIR_ENV else ROOT_DIR / "build" / "ui-test"
@@ -61,6 +63,10 @@ class SailToysLayout:
         self.detail_start_btn = (self.w * 0.18, btn_row_y)
         self.detail_stop_btn = (self.w * 0.50, btn_row_y)
         self.detail_restart_btn = (self.w * 0.82, btn_row_y)
+        self.detail_open_btn = (
+            self.w * 0.50,
+            self.header_h + self.pad_m + summary_est_h + self.pad_m + self.sm + self.pad_m + 0.5 * self.sm,
+        )
         self.detail_autostart_switch = (
             self.w * 0.45,
             self.header_h + self.pad_m + summary_est_h + self.pad_m + self.sm + self.pad_m + 0.5 * self.md,
@@ -92,6 +98,7 @@ class SailToysUITest(unittest.TestCase):
     ui: EmulatorUI
     layout: SailToysLayout
     dummy_index: int = 0
+    snapshare_index: int = 0
 
     @classmethod
     def setUpClass(cls):
@@ -109,10 +116,14 @@ class SailToysUITest(unittest.TestCase):
             if not rpms:
                 rpms = sorted(glob.glob(str(ROOT_DIR / "RPMS" / f"{APP_NAME}-[0-9]*.i486.rpm")))
             assert rpms, f"No {APP_NAME} i486 RPM found in build/i486/RPMS/ or RPMS/"
-            print(cls.ui.install_rpms(rpms))
+            snap_rpms = sorted(glob.glob(str(
+                ROOT_DIR.parent / "harbour-sailtoys-snapshare" / "RPMS" / f"{SNAPSHARE_BIN}-[0-9]*.i486.rpm"
+            )))
+            print(cls.ui.install_rpms(rpms + snap_rpms))
 
         cls._setup_dummy_service()
-        cls.dummy_index = cls._detect_dummy_tile_index()
+        cls.dummy_index = cls._detect_toy_tile_index(DUMMY_UNIT)
+        cls.snapshare_index = cls._detect_toy_tile_index(SNAPSHARE_UNIT)
 
         geom = cls.ui.geometry()
         theme = cls.ui.theme_metrics()
@@ -125,12 +136,14 @@ class SailToysUITest(unittest.TestCase):
         )
 
         cls.ui.run_remote("pkill -f '[s]ailjail.*harbour-sailtoys' >/dev/null 2>&1 || true")
+        cls.ui.run_remote(f"pkill -f '/usr/bin/[h]arbour-sailtoys-snapshare($| )' >/dev/null 2>&1 || true")
         pids = cls.ui.launch(direct=True, wait_s=3.5)
         assert pids, "harbour-sailtoys did not start"
         time.sleep(1.5)
 
     @classmethod
     def tearDownClass(cls):
+        cls.ui.run_remote(f"pkill -f '/usr/bin/[h]arbour-sailtoys-snapshare($| )' >/dev/null 2>&1 || true")
         cls.ui.stop()
         cls._cleanup_dummy_service()
 
@@ -169,7 +182,7 @@ class SailToysUITest(unittest.TestCase):
             pass
 
     @classmethod
-    def _detect_dummy_tile_index(cls) -> int:
+    def _detect_toy_tile_index(cls, target_unit: str) -> int:
         # Toys are sorted first alphabetically by displayName (stripped harbour-sailtoys-).
         out = cls.ui.run_remote(
             "systemctl --user list-units --type=service --all --no-pager --plain --no-legend; "
@@ -192,7 +205,7 @@ class SailToysUITest(unittest.TestCase):
                 toy_names.append((disp.lower(), u))
         toy_names.sort()
         for idx, (_, u) in enumerate(toy_names):
-            if u == DUMMY_UNIT:
+            if u == target_unit:
                 return idx
         return 0
 
@@ -289,6 +302,38 @@ class SailToysUITest(unittest.TestCase):
         )
         self.assertIn(DUMMY_LOG_MARKER, jout)
         self.assertEqual(self.pid(), pid_before)
+
+    def test_03_open_snapshare_ui_from_toy_detail(self):
+        # Swipe back in the header/top area (above TextArea) to pop UnitDetailPage -> MainPage
+        self.ui.swipe(
+            self.layout.w * 0.20,
+            self.layout.h * 0.14,
+            self.layout.w * 0.85,
+            self.layout.h * 0.14,
+            duration_ms=280,
+        )
+        time.sleep(1.0)
+
+        # Open SnapShare daemon's UnitDetailPage
+        self.tap(self.layout.tile_body(self.snapshare_index), wait=1.5)
+        self.shot("05_snapshare_unit_detail")
+
+        # Tap the "Open" button to invoke SnapShare's UI
+        self.tap(self.layout.detail_open_btn, wait=2.5)
+
+        deadline = time.time() + 6.0
+        snap_pid = ""
+        while time.time() < deadline:
+            snap_pid = self.ui.run_remote(
+                "pgrep -f '[h]arbour-sailtoys-snapshare($| )' | head -1 || true"
+            ).strip()
+            if snap_pid:
+                break
+            time.sleep(0.3)
+
+        self.assertTrue(bool(snap_pid), "Tapping Open did not launch harbour-sailtoys-snapshare UI")
+        time.sleep(1.0)
+        self.shot("06_snapshare_opened_from_sailtoys")
 
 
 if __name__ == "__main__":

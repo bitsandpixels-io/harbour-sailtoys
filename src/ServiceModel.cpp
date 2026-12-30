@@ -42,12 +42,16 @@ QVariant ServiceModel::data(const QModelIndex &index, int role) const
         return unit.fragmentPath;
     case IconSourceRole:
         return unit.iconSource;
+    case DesktopFileRole:
+        return unit.desktopFile;
     case IsToyRole:
         return unit.isToy;
     case IsActiveRole:
         return unit.isActive();
     case IsEnabledRole:
         return unit.isEnabled();
+    case HasUiRole:
+        return unit.hasUi();
     default:
         return QVariant();
     }
@@ -65,9 +69,11 @@ QHash<int, QByteArray> ServiceModel::roleNames() const
     roles[UnitFileStateRole] = "unitFileState";
     roles[FragmentPathRole] = "fragmentPath";
     roles[IconSourceRole] = "iconSource";
+    roles[DesktopFileRole] = "desktopFile";
     roles[IsToyRole] = "isToy";
     roles[IsActiveRole] = "isActive";
     roles[IsEnabledRole] = "isEnabled";
+    roles[HasUiRole] = "hasUi";
     return roles;
 }
 
@@ -142,9 +148,11 @@ QVariantMap ServiceModel::get(int index) const
     map.insert(QStringLiteral("unitFileState"), u.unitFileState);
     map.insert(QStringLiteral("fragmentPath"), u.fragmentPath);
     map.insert(QStringLiteral("iconSource"), u.iconSource);
+    map.insert(QStringLiteral("desktopFile"), u.desktopFile);
     map.insert(QStringLiteral("isToy"), u.isToy);
     map.insert(QStringLiteral("isActive"), u.isActive());
     map.insert(QStringLiteral("isEnabled"), u.isEnabled());
+    map.insert(QStringLiteral("hasUi"), u.hasUi());
     return map;
 }
 

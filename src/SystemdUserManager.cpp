@@ -779,6 +779,194 @@ QString SystemdUserManager::resolveUnitIcon(const QString &unitName,
         : QStringLiteral("image://theme/icon-m-service-devices");
 }
 
+QStringList SystemdUserManager::defaultDesktopDirs()
+{
+    const QString dataHome = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    QStringList dirs;
+    if (!dataHome.isEmpty()) {
+        dirs << QDir(dataHome).filePath(QStringLiteral("applications"));
+    }
+    dirs << QStringLiteral("/usr/share/applications")
+         << QStringLiteral("/usr/local/share/applications");
+    return dirs;
+}
+
+QVariantMap SystemdUserManager::parseDesktopEntry(const QString &content)
+{
+    QVariantMap out;
+    out.insert(QStringLiteral("valid"), false);
+    if (content.trimmed().isEmpty()) {
+        return out;
+    }
+
+    bool inDesktopEntry = false;
+    QString typeVal;
+    QString nameVal;
+    QString execVal;
+    QString appTypeVal;
+    bool noDisplay = false;
+    bool hidden = false;
+
+    const QStringList lines = content.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            inDesktopEntry = (line == QLatin1String("[Desktop Entry]"));
+            continue;
+        }
+        if (!inDesktopEntry) {
+            continue;
+        }
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) {
+            continue;
+        }
+        const QString key = line.left(eq).trimmed();
+        const QString val = line.mid(eq + 1).trimmed();
+        if (key == QLatin1String("Type")) {
+            typeVal = val;
+        } else if (key == QLatin1String("Name") && nameVal.isEmpty()) {
+            nameVal = val;
+        } else if (key == QLatin1String("Exec")) {
+            execVal = val;
+        } else if (key == QLatin1String("X-Nemo-Application-Type")) {
+            appTypeVal = val;
+        } else if (key == QLatin1String("NoDisplay")) {
+            noDisplay = (val.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
+        } else if (key == QLatin1String("Hidden")) {
+            hidden = (val.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
+        }
+    }
+
+    if (!typeVal.isEmpty() && typeVal != QLatin1String("Application")) {
+        return out;
+    }
+    if (noDisplay || hidden || execVal.isEmpty()) {
+        return out;
+    }
+
+    // Tokenize Exec honoring quotes and strip freedesktop field codes (%u, %f, etc.).
+    QStringList tokens;
+    QString current;
+    bool inSingle = false;
+    bool inDouble = false;
+    bool escape = false;
+    for (int i = 0; i < execVal.size(); ++i) {
+        const QChar ch = execVal.at(i);
+        if (escape) {
+            current.append(ch);
+            escape = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\\') && !inSingle) {
+            escape = true;
+            continue;
+        }
+        if (ch == QLatin1Char('\'') && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (ch == QLatin1Char('"') && !inSingle) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (ch.isSpace() && !inSingle && !inDouble) {
+            if (!current.isEmpty()) {
+                tokens.append(current);
+                current.clear();
+            }
+            continue;
+        }
+        current.append(ch);
+    }
+    if (!current.isEmpty()) {
+        tokens.append(current);
+    }
+
+    QStringList filtered;
+    for (const QString &tok : tokens) {
+        if (tok.startsWith(QLatin1Char('%')) && tok.size() == 2) {
+            continue;
+        }
+        filtered.append(tok);
+    }
+    if (filtered.isEmpty()) {
+        return out;
+    }
+
+    out.insert(QStringLiteral("valid"), true);
+    out.insert(QStringLiteral("program"), filtered.takeFirst());
+    out.insert(QStringLiteral("arguments"), filtered);
+    out.insert(QStringLiteral("appType"), appTypeVal);
+    out.insert(QStringLiteral("name"), nameVal);
+    return out;
+}
+
+QString SystemdUserManager::resolveDesktopFile(const QString &unitName,
+                                                 const QString &unitFileContent,
+                                                 const QStringList &desktopDirs)
+{
+    auto tryDesktopPath = [](const QString &candidatePath) -> QString {
+        if (candidatePath.isEmpty() || !QFileInfo::exists(candidatePath)) {
+            return QString();
+        }
+        const QString base = QFileInfo(candidatePath).fileName();
+        if (base == QLatin1String("harbour-sailtoys.desktop")) {
+            return QString();
+        }
+        const QVariantMap parsed = parseDesktopEntry(readUnitFileText(candidatePath));
+        if (parsed.value(QStringLiteral("valid")).toBool()) {
+            return QFileInfo(candidatePath).absoluteFilePath();
+        }
+        return QString();
+    };
+
+    if (!unitFileContent.isEmpty()) {
+        const QStringList lines = unitFileContent.split(QLatin1Char('\n'), QString::SkipEmptyParts);
+        for (const QString &rawLine : lines) {
+            const QString line = rawLine.trimmed();
+            if (line.startsWith(QLatin1String("X-SailToys-Desktop="))) {
+                QString target = line.mid(19).trimmed();
+                if (!target.endsWith(QLatin1String(".desktop"), Qt::CaseInsensitive)) {
+                    target += QLatin1String(".desktop");
+                }
+                if (QFileInfo(target).isAbsolute()) {
+                    const QString resolved = tryDesktopPath(target);
+                    if (!resolved.isEmpty()) {
+                        return resolved;
+                    }
+                } else {
+                    for (const QString &dir : desktopDirs) {
+                        const QString resolved = tryDesktopPath(QDir(dir).filePath(target));
+                        if (!resolved.isEmpty()) {
+                            return resolved;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const QStringList candidates = iconCandidatesForUnit(unitName);
+    for (const QString &cand : candidates) {
+        if (cand == QLatin1String("harbour-sailtoys")) {
+            continue;
+        }
+        const QString fileName = cand + QLatin1String(".desktop");
+        for (const QString &dir : desktopDirs) {
+            const QString resolved = tryDesktopPath(QDir(dir).filePath(fileName));
+            if (!resolved.isEmpty()) {
+                return resolved;
+            }
+        }
+    }
+
+    return QString();
+}
+
 QString SystemdUserManager::cleanJournalOutput(const QString &rawOutput)
 {
     const QStringList lines = rawOutput.split(QLatin1Char('\n'));
@@ -959,6 +1147,7 @@ void SystemdUserManager::finishRefresh()
             unit.fragmentPath = cachedIt->fragmentPath;
             unit.isToy = cachedIt->isToy;
             unit.iconSource = cachedIt->iconSource;
+            unit.desktopFile = cachedIt->desktopFile;
             if (unit.description.isEmpty()) {
                 unit.description = cachedIt->description;
             }
@@ -974,13 +1163,15 @@ void SystemdUserManager::finishRefresh()
         if (unit.description.isEmpty() && !content.isEmpty()) {
             unit.description = extractDescriptionFromUnitFile(content);
         }
-        unit.isToy = isToyUnit(unit.unitName, content, m_cachedInstalledIcons);
+        unit.desktopFile = resolveDesktopFile(unit.unitName, content);
+        unit.isToy = isToyUnit(unit.unitName, content, m_cachedInstalledIcons) || !unit.desktopFile.isEmpty();
         unit.iconSource = resolveUnitIcon(unit.unitName, unit.isToy, m_cachedInstalledIcons, kIconDir);
 
         UnitMetaCache entry;
         entry.fragmentPath = unit.fragmentPath;
         entry.isToy = unit.isToy;
         entry.iconSource = unit.iconSource;
+        entry.desktopFile = unit.desktopFile;
         entry.description = unit.description;
         m_metaCache.insert(unit.unitName, entry);
     }
@@ -1247,9 +1438,15 @@ void SystemdUserManager::getUnitDetails(const QString &unitName)
                     setLastError(req->errorMessage);
                     emit unitDetailsLoaded(req->unitName, QVariantMap());
                 } else {
-                    emit unitDetailsLoaded(
-                        req->unitName,
-                        buildUnitDetailsMap(req->unitProps, req->serviceProps));
+                    QVariantMap details = buildUnitDetailsMap(req->unitProps, req->serviceProps);
+                    QString desktopFile = m_metaCache.value(req->unitName).desktopFile;
+                    if (desktopFile.isEmpty()) {
+                        const QString frag = details.value(QStringLiteral("fragmentPath")).toString();
+                        desktopFile = resolveDesktopFile(req->unitName, readUnitFileText(frag));
+                    }
+                    details.insert(QStringLiteral("desktopFile"), desktopFile);
+                    details.insert(QStringLiteral("hasUi"), !desktopFile.isEmpty());
+                    emit unitDetailsLoaded(req->unitName, details);
                 }
             }
         });
@@ -1282,9 +1479,15 @@ void SystemdUserManager::getUnitDetails(const QString &unitName)
                     setLastError(req->errorMessage);
                     emit unitDetailsLoaded(req->unitName, QVariantMap());
                 } else {
-                    emit unitDetailsLoaded(
-                        req->unitName,
-                        buildUnitDetailsMap(req->unitProps, req->serviceProps));
+                    QVariantMap details = buildUnitDetailsMap(req->unitProps, req->serviceProps);
+                    QString desktopFile = m_metaCache.value(req->unitName).desktopFile;
+                    if (desktopFile.isEmpty()) {
+                        const QString frag = details.value(QStringLiteral("fragmentPath")).toString();
+                        desktopFile = resolveDesktopFile(req->unitName, readUnitFileText(frag));
+                    }
+                    details.insert(QStringLiteral("desktopFile"), desktopFile);
+                    details.insert(QStringLiteral("hasUi"), !desktopFile.isEmpty());
+                    emit unitDetailsLoaded(req->unitName, details);
                 }
             }
         });
@@ -1387,4 +1590,77 @@ void SystemdUserManager::getJournalLogs(const QString &unitName, int maxLines)
                      QStringLiteral("-n"),
                      QString::number(lines),
                      QStringLiteral("--no-pager") });
+}
+
+void SystemdUserManager::openToyUi(const QString &unitName)
+{
+    QString desktopFile = m_metaCache.value(unitName).desktopFile;
+    if (desktopFile.isEmpty()) {
+        QString frag = m_metaCache.value(unitName).fragmentPath;
+        if (frag.isEmpty()) {
+            frag = findUnitFilePath(unitName);
+        }
+        desktopFile = resolveDesktopFile(unitName, readUnitFileText(frag));
+    }
+
+    if (desktopFile.isEmpty()) {
+        const QString msg = QStringLiteral("No UI desktop entry found for %1").arg(unitName);
+        setLastError(msg);
+        setStatusMessage(msg);
+        emit toyUiOpened(unitName, false, msg);
+        return;
+    }
+
+    const QVariantMap parsed = parseDesktopEntry(readUnitFileText(desktopFile));
+    if (!parsed.value(QStringLiteral("valid")).toBool()) {
+        const QString msg = QStringLiteral("Invalid desktop entry: %1").arg(desktopFile);
+        setLastError(msg);
+        setStatusMessage(msg);
+        emit toyUiOpened(unitName, false, msg);
+        return;
+    }
+
+    // Hint Lipstick launcher to show the native launching animation cleanly.
+    QDBusMessage launchHint = QDBusMessage::createMethodCall(
+        QStringLiteral("org.nemomobile.lipstick"),
+        QStringLiteral("/LauncherModel"),
+        QStringLiteral("org.nemomobile.lipstick.LauncherModel"),
+        QStringLiteral("notifyLaunching"));
+    launchHint << desktopFile;
+    QDBusConnection::sessionBus().asyncCall(launchHint);
+
+    const QString program = parsed.value(QStringLiteral("program")).toString();
+    const QStringList args = parsed.value(QStringLiteral("arguments")).toStringList();
+    const QString appType = parsed.value(QStringLiteral("appType")).toString();
+
+    bool launched = false;
+    if (!appType.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/bin/invoker"))) {
+        QStringList invokerArgs;
+        invokerArgs << QStringLiteral("--type=") + appType
+                    << QStringLiteral("--single-instance")
+                    << program;
+        invokerArgs.append(args);
+        launched = QProcess::startDetached(QStringLiteral("/usr/bin/invoker"), invokerArgs);
+    } else if (QFileInfo::exists(QStringLiteral("/usr/bin/gio"))) {
+        launched = QProcess::startDetached(QStringLiteral("/usr/bin/gio"),
+                                           { QStringLiteral("launch"), desktopFile });
+    }
+
+    if (!launched) {
+        launched = QProcess::startDetached(program, args);
+    }
+
+    if (launched) {
+        const QString appLabel = parsed.value(QStringLiteral("name")).toString();
+        const QString msg = QStringLiteral("Opened %1")
+            .arg(appLabel.isEmpty() ? formatDisplayName(unitName) : appLabel);
+        setLastError(QString());
+        setStatusMessage(msg);
+        emit toyUiOpened(unitName, true, msg);
+    } else {
+        const QString msg = QStringLiteral("Failed to launch %1").arg(desktopFile);
+        setLastError(msg);
+        setStatusMessage(msg);
+        emit toyUiOpened(unitName, false, msg);
+    }
 }

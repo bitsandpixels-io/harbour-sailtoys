@@ -13,6 +13,7 @@ struct ServiceUnit
     QString unitFileState;
     QString fragmentPath;
     QString iconSource;
+    QString desktopFile;
     bool isToy = false;
 
     bool isActive() const
@@ -27,6 +28,11 @@ struct ServiceUnit
         return unitFileState == QLatin1String("enabled");
     }
 
+    bool hasUi() const
+    {
+        return !desktopFile.isEmpty();
+    }
+
     bool operator==(const ServiceUnit &other) const
     {
         return unitName == other.unitName
@@ -38,6 +44,7 @@ struct ServiceUnit
             && unitFileState == other.unitFileState
             && fragmentPath == other.fragmentPath
             && iconSource == other.iconSource
+            && desktopFile == other.desktopFile
             && isToy == other.isToy;
     }
 
