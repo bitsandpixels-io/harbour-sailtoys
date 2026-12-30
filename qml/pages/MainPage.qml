@@ -138,7 +138,7 @@ Page {
 
                     Column {
                         anchors {
-                            centerIn: parent
+                            verticalCenter: parent.verticalCenter
                             left: parent.left
                             right: parent.right
                             leftMargin: Theme.paddingSmall
@@ -212,11 +212,11 @@ Page {
                             width: parent.width
                             horizontalAlignment: Text.AlignHCenter
                             text: model.displayName
-                            font.pixelSize: Theme.fontSizeSmall
+                            font.pixelSize: Theme.fontSizeExtraSmall
                             color: model.isToy ? Theme.highlightColor : Theme.primaryColor
                             wrapMode: Text.Wrap
                             maximumLineCount: 2
-                            truncationMode: TruncationMode.Fade
+                            elide: Text.ElideRight
                         }
 
                         Label {

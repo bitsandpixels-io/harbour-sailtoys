@@ -10,6 +10,7 @@ Usage:
 import glob
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -123,7 +124,8 @@ class SailToysUITest(unittest.TestCase):
             )
         )
 
-        pids = cls.ui.launch(wait_s=3.5)
+        cls.ui.run_remote("pkill -f '[s]ailjail.*harbour-sailtoys' >/dev/null 2>&1 || true")
+        pids = cls.ui.launch(direct=True, wait_s=3.5)
         assert pids, "harbour-sailtoys did not start"
         time.sleep(1.5)
 
@@ -195,8 +197,29 @@ class SailToysUITest(unittest.TestCase):
         return 0
 
     def shot(self, name: str) -> Path:
-        info = self.ui.screenshot(str(OUT_DIR / f"{name}.png"))
-        return Path(info["path"])
+        local_path = OUT_DIR / f"{name}.png"
+        remote_shot = f"/home/defaultuser/Pictures/Screenshots/sailtoys_test_{name}_{int(time.time() * 1000)}.png"
+        self.ui.ssh_run(
+            "root",
+            "mkdir -p /home/defaultuser/Pictures/Screenshots && "
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/100000/dbus/user_bus_socket "
+            "dbus-send --session --print-reply --dest=org.nemomobile.lipstick "
+            "/org/nemomobile/lipstick/screenshot "
+            f"org.nemomobile.lipstick.saveScreenshot string:{remote_shot}",
+        )
+        time.sleep(0.35)
+        subprocess.run(
+            [
+                "scp", "-q", "-i", self.ui.ssh_key,
+                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                "-P", str(self.ui.ssh_port),
+                f"{self.ui.ssh_user}@{self.ui.ssh_host}:{remote_shot}",
+                str(local_path),
+            ],
+            check=True,
+        )
+        self.ui.ssh_run("root", f"rm -f {remote_shot}")
+        return local_path
 
     def tap(self, xy: Tuple[float, float], wait: float = 0.6):
         self.ui.click(xy[0], xy[1], duration_ms=80)

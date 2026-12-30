@@ -103,7 +103,7 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
         mkdir -p "${TEST_DIR}"
         (
             cd "${ROOT_DIR}"
-            "${SFDK}" -c "target=${TEST_TARGET}" build-shell \
+            "${SFDK}" engine exec sb2 -t "${TEST_TARGET}" \
                 bash -c "cmake -S '${ROOT_DIR}' -B '${TEST_DIR}' -DBUILD_TESTING=ON && cmake --build '${TEST_DIR}' -j\"\$(nproc)\" && QT_QPA_PLATFORM=minimal ctest --test-dir '${TEST_DIR}' --output-on-failure"
         )
     fi
