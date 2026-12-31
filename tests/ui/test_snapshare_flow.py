@@ -36,17 +36,20 @@ class TestSnapShareFlow(unittest.TestCase):
         cls.ui.keep_awake(True)
 
         if os.environ.get("SNAPSHARE_INSTALL", "0") == "1":
-            rpms = sorted((ROOT_DIR / "build" / "i486" / "RPMS").glob("harbour-sailtoys-snapshare-*.i486.rpm"))
+            rpms = sorted((ROOT_DIR / "build" / "i486" / "RPMS").glob(f"{APP_NAME}-*.i486.rpm"))
             if not rpms:
-                rpms = sorted((ROOT_DIR / "RPMS").glob("harbour-sailtoys-snapshare-*.i486.rpm"))
+                rpms = sorted((ROOT_DIR / "RPMS").glob(f"{APP_NAME}-*.i486.rpm"))
             rpms = [p for p in rpms if "debuginfo" not in p.name and "debugsource" not in p.name]
             if not rpms:
-                raise RuntimeError("No built harbour-sailtoys-snapshare i486 RPM found")
+                raise RuntimeError(f"No built {APP_NAME} i486 RPM found")
             cls._run_user(
                 "systemctl --user stop snapshare-daemon.service >/dev/null 2>&1 || true; "
                 "systemctl --user disable snapshare-daemon.service >/dev/null 2>&1 || true"
             )
-            cls.ui.ssh_run("root", "rpm -e snapshare >/dev/null 2>&1 || true")
+            cls.ui.ssh_run(
+                "root",
+                "for p in harbour-sailtoys-snapshare snapshare; do rpm -e \"$p\" >/dev/null 2>&1 || true; done",
+            )
             cls.ui.install_rpms([str(p) for p in rpms], arch="i486")
 
         cls._restart_daemon()
@@ -209,12 +212,22 @@ PYEOF"""
         self.assertEqual(out, "OK")
         return remote_path
 
-    def test_01_overlay_floats_above_app_drags_and_triggers_share(self) -> None:
+    def test_01_share_proxy_button_carousel_share_and_dismiss(self) -> None:
+        # Verify Sailfish.Share cache registered SnapShare share recipient.
+        cache_out = self._run_user("cat /var/lib/sailfish-share/desktopfiles.list || true")
+        self.assertIn("harbour-sailtoys-snapshare-share.desktop", cache_out)
+
         self._dbus_call("dismiss")
         self._dbus_call("setMode", "string:overlay")
+        self._run_user(
+            "gdbus call --session --dest org.bitsandpixels.snapshare "
+            "--object-path /org/bitsandpixels/snapshare "
+            "--method org.bitsandpixels.snapshare.setWatchedDirs "
+            "\"['/home/defaultuser/Pictures/Camera']\""
+        )
 
         # Launch an independent foreground app (jolla-settings) so we verify the
-        # daemon overlay floats on top of another application.
+        # floating button & carousel float on top of another application.
         self._run_user(
             "pkill -x jolla-settings >/dev/null 2>&1 || true; "
             "systemd-run --user --no-block --collect --unit=test-fg-settings "
@@ -228,58 +241,151 @@ PYEOF"""
         self.ui.click(0.75, 0.625, norm=True)
         time.sleep(1.5)
 
-        photo_name = f"e2e_cam_{int(time.time())}.png"
-        photo_path = self._drop_camera_photo(photo_name)
+        photo1_path = self._drop_camera_photo(f"e2e_cam_{int(time.time())}.png")
 
         status = self._wait_for(
             lambda s: s.get("overlayVisible") is True
-            and s.get("lastPhotoPath") == photo_path
+            and s.get("stagedCount") == 1
             and s.get("overlayRect", {}).get("width", 0) > 40
         )
-        rect = status["overlayRect"]
-        self._capture_full_screenshot(OUT_DIR / "01_overlay_above_settings.png")
+        btn_rect = status["overlayRect"]
+        self.assertEqual(status.get("panelRect", {}).get("width", 0), 0)
+        # Wait briefly for the first Wayland frame to paint before capturing screenshot.
+        time.sleep(0.4)
+        self._capture_full_screenshot(OUT_DIR / "01_floating_button_1_straight.png")
 
-        # Tap outside the masked card area (top-left) -> overlay stays visible (input passes through).
-        outside_x = max(10, rect["x"] // 3)
-        outside_y = max(120, rect["y"])
+        # Tap outside the masked floating button -> stays visible (input passes through).
+        outside_x = max(10, btn_rect["x"] // 3)
+        outside_y = max(120, btn_rect["y"])
         self.ui.click(outside_x, outside_y)
         time.sleep(0.4)
-        status_after_outside = self._status()
-        self.assertTrue(status_after_outside["overlayVisible"])
+        self.assertTrue(self._status()["overlayVisible"])
 
-        # Drag the floating thumbnail card horizontally/vertically.
-        cx = rect["x"] + rect["width"] * 0.5
-        cy = rect["y"] + rect["height"] * 0.5
-        target_x = max(40.0, rect["x"] - 120.0)
-        target_y = cy + 80.0
+        # Drag the floating button across the screen.
+        cx = btn_rect["x"] + btn_rect["width"] * 0.5
+        cy = btn_rect["y"] + btn_rect["height"] * 0.5
+        target_x = max(80.0, btn_rect["x"] - 140.0)
+        target_y = cy + 60.0
         self.ui.swipe(cx, cy, target_x, target_y, duration_ms=350, steps=18)
         time.sleep(0.4)
 
         moved_status = self._status()
-        self.assertTrue(moved_status["overlayVisible"])
-        moved_rect = moved_status["overlayRect"]
+        moved_btn = moved_status["overlayRect"]
         self.assertNotEqual(
-            (moved_rect["x"], moved_rect["y"]),
-            (rect["x"], rect["y"]),
-            "Floating overlay card should move when dragged",
+            (moved_btn["x"], moved_btn["y"]),
+            (btn_rect["x"], btn_rect["y"]),
+            "Floating button should move when dragged",
         )
-        self._capture_full_screenshot(OUT_DIR / "02_overlay_dragged.png")
 
-        # Tap the center of the moved thumbnail (avoiding the top-right close button).
-        before_shares = moved_status["shareCount"]
-        tap_x = moved_rect["x"] + moved_rect["width"] * 0.42
-        tap_y = moved_rect["y"] + moved_rect["height"] * 0.55
-        self.ui.click(tap_x, tap_y)
+        # Send a 2nd, 3rd, and 4th image via Sailfish.Share D-Bus endpoint and capture collapsed stack states.
+        extra_paths = []
+        colors = [
+            "b'\\x00' + b'\\x5e\\xe0\\xd4\\xff' * w",
+            "b'\\x00' + b'\\xff\\xc8\\x57\\xff' * w",
+            "b'\\x00' + b'\\xe6\\x5c\\x4f\\xff' * w",
+        ]
+        for idx, color_expr in enumerate(colors, start=2):
+            p = f"/home/defaultuser/Pictures/e2e_shared_{idx}_{int(time.time())}.png"
+            extra_paths.append(p)
+            self._run_user(f"""python3 - <<'PYEOF'
+import struct, zlib
+w, h = 240, 180
+raw = b''.join({color_expr} for _ in range(h))
+def chunk(t, d):
+    return struct.pack('!I', len(d)) + t + d + struct.pack('!I', zlib.crc32(t + d) & 0xffffffff)
+png = (
+    b'\\x89PNG\\r\\n\\x1a\\n'
+    + chunk(b'IHDR', struct.pack('!IIBBBBB', w, h, 8, 6, 0, 0, 0))
+    + chunk(b'IDAT', zlib.compress(raw))
+    + chunk(b'IEND', b'')
+)
+with open({p!r}, 'wb') as f:
+    f.write(png)
+PYEOF""")
+            self._run_user(
+                f"gdbus call --session --dest org.bitsandpixels.snapshare "
+                f"--object-path /share/snapshare --method org.sailfishos.share.share "
+                f"\"{{'mimeType': <'image/png'>, 'resources': <[{{'type': <2>, 'path': <'{p}'>}}]>}}\""
+            )
+            st = self._wait_for(lambda s, expected=idx: s.get("stagedCount") == expected, timeout_s=5.0)
+            self.assertEqual(st["stagedCount"], idx)
+            time.sleep(0.3)
+            self._capture_full_screenshot(OUT_DIR / f"01_stack_{idx}_images.png")
+
+        photo2_path = extra_paths[0]
+
+        # Tap the floating button -> expands Polaroid carousel.
+        self.ui.click(
+            moved_btn["x"] + moved_btn["width"] * 0.5,
+            moved_btn["y"] + moved_btn["height"] * 0.5,
+        )
+        expanded_status = self._wait_for(
+            lambda s: s.get("panelRect", {}).get("width", 0) > 120
+            and s.get("panelRect", {}).get("height", 0) > 120
+        )
+        panel_rect = expanded_status["panelRect"]
+        self.assertEqual(expanded_status["stagedCount"], 4)
+        self.assertIn(photo1_path, expanded_status["stagedImages"])
+        self.assertIn(photo2_path, expanded_status["stagedImages"])
+        self._capture_full_screenshot(OUT_DIR / "02_expanded_polaroid_carousel.png")
+
+        # Long-press an image inside the carousel -> opens share menu and increments shareCount.
+        before_shares = expanded_status["shareCount"]
+        img_x = panel_rect["x"] + panel_rect["width"] * 0.45
+        img_y = panel_rect["y"] + panel_rect["height"] * 0.55
+        self.ui.long_press(img_x, img_y, duration_ms=900)
 
         shared_status = self._wait_for(lambda s: s.get("shareCount", 0) > before_shares, timeout_s=6.0)
         self.assertGreater(shared_status["shareCount"], before_shares)
         time.sleep(1.5)
-        self._capture_full_screenshot(OUT_DIR / "03_share_sheet_raised.png")
+        self._capture_full_screenshot(OUT_DIR / "03_share_sheet_from_carousel.png")
 
-        # Dismiss any share sheet/dialog and test foreground settings cleanup.
-        self.ui.edge_swipe("left")
-        time.sleep(0.5)
-        self._dbus_call("dismiss")
+        # Dismiss the share sheet by tapping outside, keeping SnapShare proxy overlay visible.
+        self.ui.click(panel_rect["x"] + panel_rect["width"] * 0.5, max(50, panel_rect["y"] - 80))
+        time.sleep(0.8)
+
+        # Tap the overlaid "Dismiss" button on the top-right of the carousel image -> removes 1 image.
+        dismiss_x = panel_rect["x"] + panel_rect["width"] - 90
+        dismiss_y = panel_rect["y"] + 88
+        self.ui.click(dismiss_x, dismiss_y)
+        three_left = self._wait_for(lambda s: s.get("stagedCount") == 3, timeout_s=5.0)
+        self.assertEqual(three_left["stagedCount"], 3)
+
+        # Guardrail: all files MUST still exist on the filesystem.
+        all_paths = [photo1_path] + extra_paths
+        check_cmd = " && ".join(f"test -f {p!r}" for p in all_paths) + " && echo ALL_EXIST"
+        self.assertEqual(self._run_user(check_cmd).strip(), "ALL_EXIST")
+
+        # Long-press the main button while expanded -> opens "Dismiss all" confirmation dialog.
+        btn_now = three_left["overlayRect"]
+        self.ui.long_press(
+            btn_now["x"] + btn_now["width"] * 0.5,
+            btn_now["y"] + btn_now["height"] * 0.5,
+            duration_ms=900,
+        )
+        confirm_status = self._wait_for(
+            lambda s: s.get("panelRect", {}).get("width", 0) > 100
+            and s.get("panelRect", {}).get("height", 0) != panel_rect["height"],
+            timeout_s=5.0,
+        )
+        dlg_rect = confirm_status["panelRect"]
+        self._capture_full_screenshot(OUT_DIR / "04_dismiss_all_confirm_dialog.png")
+
+        # Tap "Dismiss all" button (right button in bottom row of confirm dialog).
+        confirm_btn_x = dlg_rect["x"] + dlg_rect["width"] * 0.70
+        confirm_btn_y = dlg_rect["y"] + dlg_rect["height"] - 70
+        self.ui.click(confirm_btn_x, confirm_btn_y)
+
+        cleared = self._wait_for(
+            lambda s: s.get("overlayVisible") is False and s.get("stagedCount") == 0,
+            timeout_s=5.0,
+        )
+        self.assertEqual(cleared["stagedCount"], 0)
+        self.assertFalse(cleared["overlayVisible"])
+
+        # Guardrail: files on disk MUST NOT be deleted after dismiss all.
+        self.assertEqual(self._run_user(check_cmd).strip(), "ALL_EXIST")
+
         self._run_user("pkill -x jolla-settings >/dev/null 2>&1 || true")
 
     def test_02_notification_mode(self) -> None:

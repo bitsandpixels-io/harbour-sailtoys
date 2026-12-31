@@ -116,7 +116,24 @@ class SailToysUITest(unittest.TestCase):
                 rpms = sorted(glob.glob(str(ROOT_DIR / "RPMS" / f"{APP_NAME}-*.i486.rpm")))
             rpms = [p for p in rpms if "debuginfo" not in p and "debugsource" not in p]
             assert rpms, f"No {APP_NAME} i486 RPM found in build/i486/RPMS/ or RPMS/"
+            cls.ui.ssh_run(
+                "root",
+                "for p in harbour-sailtoys-snapshare snapshare; do rpm -e \"$p\" >/dev/null 2>&1 || true; done",
+            )
             print(cls.ui.install_rpms(rpms))
+
+        cls.ui.run_remote(
+            'export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/dbus/user_bus_socket"; '
+            'export XDG_RUNTIME_DIR="/run/user/$(id -u)"; '
+            'export WAYLAND_DISPLAY="../../display/wayland-0"; '
+            'systemctl --user daemon-reload && '
+            'systemctl --user restart harbour-sailtoys-snapshare-daemon.service && '
+            'sleep 1.0 && '
+            'gdbus call --session --dest org.bitsandpixels.snapshare '
+            '--object-path /org/bitsandpixels/snapshare '
+            '--method org.bitsandpixels.snapshare.setWatchedDirs '
+            '"[\'/home/defaultuser/Pictures/Camera\']" >/dev/null'
+        )
 
         cls._setup_dummy_service()
         cls.dummy_index = cls._detect_toy_tile_index(DUMMY_UNIT)
@@ -268,7 +285,7 @@ class SailToysUITest(unittest.TestCase):
         self.shot("02_after_service_control")
         self.assertEqual(self.pid(), pid_before)
 
-    def test_02_unit_detail_autostart_and_logs(self):
+    def test_02_unit_detail_autostart(self):
         pid_before = self.pid()
 
         # Open UnitDetailPage by tapping the tile body
@@ -285,17 +302,10 @@ class SailToysUITest(unittest.TestCase):
         self.tap(self.layout.detail_autostart_switch, wait=1.2)
         self.assertEqual(self.service_enabled_state(), "enabled")
 
-        # Scroll down to verify journal logs view
-        self.ui.scroll("down", distance=850, duration_ms=320)
-        time.sleep(0.8)
-        self.shot("04_unit_logs")
-
-        # Verify journald (SplitMode=none) actually recorded our dummy unit's marker
-        uid = self.ui.run_remote("id -u").strip()
-        jout = self.ui.run_remote(
-            f"journalctl _UID={uid} _SYSTEMD_USER_UNIT={DUMMY_UNIT} -n 20 --no-pager || true"
-        )
-        self.assertIn(DUMMY_LOG_MARKER, jout)
+        # Scroll down to verify unit details section
+        self.ui.scroll("down", distance=450, duration_ms=320)
+        time.sleep(0.6)
+        self.shot("04_unit_details")
         self.assertEqual(self.pid(), pid_before)
 
     def test_03_tile_opens_embedded_snapshare_ui_and_pulley_opens_config(self):
@@ -304,6 +314,8 @@ class SailToysUITest(unittest.TestCase):
         check_out = self.ui.run_remote(
             "test ! -e /usr/bin/harbour-sailtoys-snapshare && "
             "test ! -e /usr/share/applications/harbour-sailtoys-snapshare.desktop && "
+            "grep -q '^NoDisplay=true$' /usr/share/applications/harbour-sailtoys-snapshare-share.desktop && "
+            "grep -q '^X-Share-Methods=snapshare' /usr/share/applications/harbour-sailtoys-snapshare-share.desktop && "
             "test -x /usr/bin/harbour-sailtoys-snapshare-daemon && "
             "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapSharePage.qml && "
             "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapShareAboutPage.qml && "

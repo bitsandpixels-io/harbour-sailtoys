@@ -109,6 +109,9 @@ install(DIRECTORY qml/overlay
 install(FILES systemd/${SNAPSHARE_PROJECT}-daemon.service
     DESTINATION lib/systemd/user
 )
+install(FILES ${SNAPSHARE_PROJECT}-share.desktop
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/applications
+)
 foreach(_icon_size 86x86 108x108 128x128 172x172)
     install(FILES icons/${_icon_size}/${SNAPSHARE_PROJECT}.png
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/${_icon_size}/apps

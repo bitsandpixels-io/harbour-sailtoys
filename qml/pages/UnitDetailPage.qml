@@ -12,7 +12,6 @@ Page {
     readonly property bool hasUi: uiPage.length > 0 || (details.hasUi === true)
     property bool isToy: false
     property var details: ({})
-    property string journalLogs: ""
 
     function stateColor(activeState) {
         if (activeState === "active") {
@@ -32,7 +31,6 @@ Page {
             return
         }
         systemdManager.getUnitDetails(unitName)
-        systemdManager.getJournalLogs(unitName, 80)
     }
 
     Component.onCompleted: reloadDetails()
@@ -45,11 +43,6 @@ Page {
                 if (details.uiPage && details.uiPage.length > 0) {
                     page.uiPage = details.uiPage
                 }
-            }
-        }
-        onJournalLogsLoaded: {
-            if (unitName === page.unitName) {
-                page.journalLogs = logs
             }
         }
         onServiceActionCompleted: {
@@ -269,30 +262,6 @@ Page {
                 value: (page.details.fragmentPath || "").length > 0
                        ? page.details.fragmentPath
                        : "-"
-            }
-
-            SectionHeader {
-                text: qsTr("Journal Logs")
-            }
-
-            Button {
-                id: refreshLogsButton
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Refresh logs")
-                onClicked: systemdManager.getJournalLogs(page.unitName, 80)
-            }
-
-            TextArea {
-                id: logsArea
-                width: parent.width
-                readOnly: true
-                font.family: "monospace"
-                font.pixelSize: Theme.fontSizeExtraSmall
-                color: Theme.secondaryColor
-                wrapMode: TextEdit.Wrap
-                text: page.journalLogs.length > 0
-                      ? page.journalLogs
-                      : qsTr("No journal logs found for this unit.")
             }
         }
 

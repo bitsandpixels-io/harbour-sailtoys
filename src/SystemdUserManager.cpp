@@ -11,14 +11,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 
 #include <memory>
-#include <unistd.h>
 
 namespace {
 
@@ -184,16 +182,7 @@ SystemdUserManager::SystemdUserManager(QObject *parent)
     subscribeToSystemd();
 }
 
-SystemdUserManager::~SystemdUserManager()
-{
-    const QList<QProcess *> childProcesses = findChildren<QProcess *>();
-    for (QProcess *proc : childProcesses) {
-        if (proc->state() != QProcess::NotRunning) {
-            proc->kill();
-            proc->waitForFinished(200);
-        }
-    }
-}
+SystemdUserManager::~SystemdUserManager() = default;
 
 void SystemdUserManager::registerDBusMetaTypes()
 {
@@ -863,32 +852,6 @@ QString SystemdUserManager::resolveToyPage(const QString &unitName,
     return QString();
 }
 
-QString SystemdUserManager::cleanJournalOutput(const QString &rawOutput)
-{
-    const QStringList lines = rawOutput.split(QLatin1Char('\n'));
-    QStringList kept;
-    kept.reserve(lines.size());
-
-    for (const QString &rawLine : lines) {
-        const QString trimmed = rawLine.trimmed();
-        if (trimmed.isEmpty()) {
-            continue;
-        }
-        if (trimmed.startsWith(QLatin1String("-- Logs begin at "))
-            || trimmed.startsWith(QLatin1String("-- Journal begins at "))
-            || trimmed == QLatin1String("-- No entries --")
-            || trimmed.startsWith(QLatin1String("No journal files were found"))) {
-            continue;
-        }
-        kept.append(rawLine);
-    }
-
-    if (kept.isEmpty()) {
-        return QStringLiteral("No journal logs found for this unit.");
-    }
-    return kept.join(QLatin1Char('\n'));
-}
-
 QStringList SystemdUserManager::scanInstalledAppIcons(const QString &iconDir)
 {
     QDir dir(iconDir);
@@ -1387,102 +1350,4 @@ void SystemdUserManager::getUnitDetails(const QString &unitName)
             }
         });
     });
-}
-
-void SystemdUserManager::startFallbackJournalQuery(const QString &unitName, int maxLines)
-{
-    auto *fallback = new QProcess(this);
-    auto completed = std::make_shared<bool>(false);
-
-    connect(fallback,
-            static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-            this,
-            [this, fallback, completed, unitName](int, QProcess::ExitStatus) {
-        if (*completed) {
-            return;
-        }
-        *completed = true;
-        const QString cleaned = cleanJournalOutput(
-            QString::fromUtf8(fallback->readAllStandardOutput()));
-        fallback->deleteLater();
-        emit journalLogsLoaded(unitName, cleaned);
-    });
-
-    connect(fallback,
-            static_cast<void (QProcess::*)(QProcess::ProcessError)>(&QProcess::error),
-            this,
-            [this, fallback, completed, unitName](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart || *completed) {
-            return;
-        }
-        *completed = true;
-        fallback->deleteLater();
-        emit journalLogsLoaded(unitName, QStringLiteral("No journal logs found for this unit."));
-    });
-
-    fallback->start(QStringLiteral("journalctl"),
-                    { QStringLiteral("--user"),
-                      QStringLiteral("-u"),
-                      unitName,
-                      QStringLiteral("-n"),
-                      QString::number(maxLines),
-                      QStringLiteral("--no-pager") });
-}
-
-void SystemdUserManager::getJournalLogs(const QString &unitName, int maxLines)
-{
-    if (unitName.trimmed().isEmpty()) {
-        emit journalLogsLoaded(unitName, QStringLiteral("No journal logs found for this unit."));
-        return;
-    }
-
-    const int lines = qBound(1, maxLines, 500);
-    const QString uidArg = QStringLiteral("_UID=%1").arg(static_cast<unsigned long>(::getuid()));
-    const QString unitMatchArg = QStringLiteral("_SYSTEMD_USER_UNIT=%1").arg(unitName);
-
-    // Sailfish OS uses SplitMode=none in /etc/systemd/journald.conf, so query
-    // the unified journal by _UID and _SYSTEMD_USER_UNIT first asynchronously.
-    auto *primary = new QProcess(this);
-    auto completed = std::make_shared<bool>(false);
-
-    connect(primary,
-            static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-            this,
-            [this, primary, completed, unitName, lines](int exitCode, QProcess::ExitStatus exitStatus) {
-        if (*completed) {
-            return;
-        }
-        *completed = true;
-        const QString cleaned = cleanJournalOutput(
-            QString::fromUtf8(primary->readAllStandardOutput()));
-        primary->deleteLater();
-
-        if (exitStatus == QProcess::NormalExit
-            && exitCode == 0
-            && cleaned != QLatin1String("No journal logs found for this unit.")) {
-            emit journalLogsLoaded(unitName, cleaned);
-            return;
-        }
-
-        startFallbackJournalQuery(unitName, lines);
-    });
-
-    connect(primary,
-            static_cast<void (QProcess::*)(QProcess::ProcessError)>(&QProcess::error),
-            this,
-            [this, primary, completed, unitName, lines](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart || *completed) {
-            return;
-        }
-        *completed = true;
-        primary->deleteLater();
-        startFallbackJournalQuery(unitName, lines);
-    });
-
-    primary->start(QStringLiteral("journalctl"),
-                   { uidArg,
-                     unitMatchArg,
-                     QStringLiteral("-n"),
-                     QString::number(lines),
-                     QStringLiteral("--no-pager") });
 }

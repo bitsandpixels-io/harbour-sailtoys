@@ -25,7 +25,7 @@ Page {
                 wrapMode: Text.Wrap
                 color: Theme.primaryColor
                 font.pixelSize: Theme.fontSizeSmall
-                text: qsTr("SnapShare watches your chosen photo folders in the background and lets you share new pictures in one tap.")
+                text: qsTr("SnapShare acts as a floating image clipboard. It collects photos from your watched folders and from Share menus in other apps so you can share them anywhere.")
             }
 
             SectionHeader {
@@ -39,9 +39,9 @@ Page {
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
                 text: qsTr("1. Start SnapShare and turn on automatic start if you want it ready after login.\n\n"
-                           + "2. Pick how new photos are shown under Mode: Floating Overlay, System Notification, or Both.\n\n"
-                           + "3. Open Configure from the pulley menu to choose which folders SnapShare watches.\n\n"
-                           + "4. Take a picture or tap Simulate Photo, then tap the pop-up or notification to share it.")
+                           + "2. Open Configure from the pulley menu to choose which folders SnapShare watches, or send images to SnapShare from any app's Share menu.\n\n"
+                           + "3. Drag the floating button anywhere on screen and tap it to expand the image carousel.\n\n"
+                           + "4. Long-press an image in the carousel to share it, tap Dismiss to remove it from the tray, or long-press the main button while expanded to dismiss all.")
             }
         }
 

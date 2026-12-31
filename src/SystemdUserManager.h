@@ -90,7 +90,6 @@ public:
     Q_INVOKABLE void restartService(const QString &unitName);
     Q_INVOKABLE void setServiceEnabled(const QString &unitName, bool enabled);
     Q_INVOKABLE void getUnitDetails(const QString &unitName);
-    Q_INVOKABLE void getJournalLogs(const QString &unitName, int maxLines = 80);
 
     // Pure static parsing & classification helpers (deterministically unit-testable)
     static QString formatDisplayName(const QString &unitName);
@@ -117,7 +116,6 @@ public:
     static QString resolveToyPage(const QString &unitName,
                                   const QString &unitFileContent = QString(),
                                   const QStringList &toyDirs = defaultToyDirs());
-    static QString cleanJournalOutput(const QString &rawOutput);
 
 signals:
     void busyChanged();
@@ -126,7 +124,6 @@ signals:
     void appActiveChanged();
     void refreshCompleted();
     void unitDetailsLoaded(const QString &unitName, const QVariantMap &details);
-    void journalLogsLoaded(const QString &unitName, const QString &logs);
     void serviceActionCompleted(const QString &unitName,
                                 const QString &action,
                                 bool success,
@@ -166,7 +163,6 @@ private:
                                const QString &action,
                                bool success,
                                const QString &detail = QString());
-    void startFallbackJournalQuery(const QString &unitName, int maxLines);
 
     void setBusy(bool busy);
     void setLastError(const QString &error);

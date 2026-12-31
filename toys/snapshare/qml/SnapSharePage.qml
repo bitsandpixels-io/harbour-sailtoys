@@ -90,7 +90,7 @@ Page {
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Dismiss Overlay")
+                text: qsTr("Dismiss All")
                 visible: appController.overlayVisible
                 onClicked: appController.dismissOverlay()
             }

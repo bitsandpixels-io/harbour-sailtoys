@@ -244,29 +244,6 @@ private slots:
         QCOMPARE(model.rowCount(), 2);
     }
 
-    void cleansJournalOutput()
-    {
-        QCOMPARE(
-            SystemdUserManager::cleanJournalOutput(
-                QStringLiteral("-- Logs begin at Wed 2026-12-30 --\n-- No entries --\n")),
-            QStringLiteral("No journal logs found for this unit."));
-
-        QCOMPARE(
-            SystemdUserManager::cleanJournalOutput(
-                QStringLiteral("No journal files were found.\n")),
-            QStringLiteral("No journal logs found for this unit."));
-
-        const QString cleaned = SystemdUserManager::cleanJournalOutput(
-            QStringLiteral("-- Logs begin at Wed 2026-12-30 --\n"
-                           "Dec 30 16:45:01 Sailfish sh[123]: SAILTOYS_MARKER_OK\n"
-                           "\n"
-                           "Dec 30 16:45:02 Sailfish sh[123]: running\n")
-        );
-        QCOMPARE(cleaned,
-                 QStringLiteral("Dec 30 16:45:01 Sailfish sh[123]: SAILTOYS_MARKER_OK\n"
-                                "Dec 30 16:45:02 Sailfish sh[123]: running"));
-    }
-
     void updatesServiceModelIncrementallyWithoutReset()
     {
         ServiceUnit toyUnit;

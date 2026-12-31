@@ -37,7 +37,7 @@ Page {
         ViewPlaceholder {
             enabled: listView.count === 0 && !systemdManager.busy
             text: qsTr("No SailToys services found")
-            hintText: qsTr("Install a SailToys module such as harbour-sailtoys-snapshare to configure it here.")
+            hintText: qsTr("Pull down to refresh once SailToys services are installed.")
         }
 
         delegate: ListItem {

@@ -53,7 +53,7 @@ Page {
         ViewPlaceholder {
             enabled: gridView.count === 0 && !systemdManager.busy
             text: qsTr("No SailToys services found")
-            hintText: qsTr("Install a SailToys module such as harbour-sailtoys-snapshare to manage it here.")
+            hintText: qsTr("Pull down to refresh once SailToys services are installed.")
         }
 
         header: Column {

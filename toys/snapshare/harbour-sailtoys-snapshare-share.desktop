@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+NoDisplay=true
+Name=SnapShare
+Name[en]=SnapShare
+Icon=harbour-sailtoys-snapshare
+Exec=/usr/bin/harbour-sailtoys-snapshare-daemon
+X-Share-Methods=snapshare;
+
+[X-Share Method snapshare]
+Description=Keep image ready to share
+Capabilities=image/*;
+SupportsMultipleFiles=true
+
+[X-Sailjail]
+Sandboxing=Disabled
+OrganizationName=org.bitsandpixels
+ApplicationName=snapshare

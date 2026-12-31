@@ -46,6 +46,12 @@ int main(int argc, char *argv[])
         qWarning() << "Failed to register D-Bus object" << SnapShare::DBUS_PATH;
         return 1;
     }
+    if (!bus.registerObject(QStringLiteral("/share/snapshare"),
+                            controller.shareReceiver(),
+                            QDBusConnection::ExportAllSlots)) {
+        qWarning() << "Failed to register Sailfish.Share receiver at /share/snapshare";
+        return 1;
+    }
 
     qInfo() << "harbour-sailtoys-snapshare-daemon watching:" << watcher.watchedDirectories();
     return app.exec();

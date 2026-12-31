@@ -2,7 +2,9 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDBusArgument>
 #include <QDBusConnection>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
@@ -11,6 +13,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,6 +30,7 @@
 
 namespace {
 constexpr int kViewReleaseDelayMs = 2500;
+constexpr int kMaxStagedImages = 24;
 const QLatin1String kSettingsOrg("org.bitsandpixels");
 const QLatin1String kSettingsApp("harbour-sailtoys-snapshare");
 const QLatin1String kWatchedDirsKey("watchedDirs");
@@ -42,6 +46,79 @@ QStringList normalizeWatchedDirs(const QStringList &rawDirs)
         }
     }
     return normalized;
+}
+
+QVariantMap unpackVariantMap(const QVariant &v)
+{
+    if (v.canConvert<QDBusArgument>()) {
+        const QDBusArgument arg = v.value<QDBusArgument>();
+        if (arg.currentType() == QDBusArgument::MapType) {
+            QVariantMap out;
+            arg.beginMap();
+            while (!arg.atEnd()) {
+                arg.beginMapEntry();
+                QString key;
+                QVariant val;
+                arg >> key >> val;
+                out.insert(key, val);
+                arg.endMapEntry();
+            }
+            arg.endMap();
+            return out;
+        }
+    }
+    return v.toMap();
+}
+
+QVariantList unpackVariantList(const QVariant &v)
+{
+    if (v.canConvert<QDBusArgument>()) {
+        const QDBusArgument arg = v.value<QDBusArgument>();
+        if (arg.currentType() == QDBusArgument::ArrayType) {
+            const QString sig = arg.currentSignature();
+            QVariantList out;
+            arg.beginArray();
+            while (!arg.atEnd()) {
+                if (sig == QLatin1String("as")) {
+                    QString s;
+                    arg >> s;
+                    out.append(s);
+                } else if (sig == QLatin1String("aa{sv}")) {
+                    QVariantMap m;
+                    arg.beginMap();
+                    while (!arg.atEnd()) {
+                        arg.beginMapEntry();
+                        QString k;
+                        QVariant val;
+                        arg >> k >> val;
+                        m.insert(k, val);
+                        arg.endMapEntry();
+                    }
+                    arg.endMap();
+                    out.append(m);
+                } else {
+                    QVariant item;
+                    arg >> item;
+                    out.append(item);
+                }
+            }
+            arg.endArray();
+            return out;
+        }
+    }
+    return v.toList();
+}
+
+QString normalizeLocalImagePath(const QString &raw)
+{
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    if (trimmed.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+        return QUrl(trimmed).toLocalFile();
+    }
+    return trimmed;
 }
 
 QString resolveQmlPath(const QString &relativePath)
@@ -61,9 +138,26 @@ QString resolveQmlPath(const QString &relativePath)
 }
 } // namespace
 
+ShareReceiver::ShareReceiver(OverlayController *controller, QObject *parent)
+    : QObject(parent)
+    , m_controller(controller)
+{
+}
+
+void ShareReceiver::share(const QVariantMap &configuration)
+{
+    if (!m_controller || !m_controller->receiveShareConfiguration(configuration)) {
+        if (calledFromDBus()) {
+            sendErrorReply(QDBusError::InvalidArgs,
+                           QStringLiteral("No supported image files provided"));
+        }
+    }
+}
+
 OverlayController::OverlayController(PhotoWatcher *watcher, QObject *parent)
     : QObject(parent)
     , m_watcher(watcher)
+    , m_shareReceiver(new ShareReceiver(this, this))
 {
     m_releaseViewTimer.setSingleShot(true);
     m_releaseViewTimer.setTimerType(Qt::VeryCoarseTimer);
@@ -94,59 +188,118 @@ bool OverlayController::init()
     return true;
 }
 
-QString OverlayController::mode() const
+ShareReceiver *OverlayController::shareReceiver() const
 {
-    return m_mode;
+    return m_shareReceiver;
 }
 
-QStringList OverlayController::watchedDirs() const
+QString OverlayController::mode() const { return m_mode; }
+QStringList OverlayController::watchedDirs() const { return m_watchedDirs; }
+QString OverlayController::lastPhotoPath() const { return m_lastPhotoPath; }
+QString OverlayController::lastMimeType() const { return m_lastMimeType; }
+bool OverlayController::overlayVisible() const { return m_overlayVisible; }
+int OverlayController::shareCount() const { return m_shareCount; }
+int OverlayController::stagedCount() const { return m_stagedImages.size(); }
+int OverlayController::buttonX() const { return m_buttonPos.x(); }
+int OverlayController::buttonY() const { return m_buttonPos.y(); }
+
+QVariantList OverlayController::stagedImages() const
 {
-    return m_watchedDirs;
+    QVariantList out;
+    out.reserve(m_stagedImages.size());
+    for (const StagedImage &img : m_stagedImages) {
+        QVariantMap m;
+        m.insert(QStringLiteral("filePath"), img.filePath);
+        m.insert(QStringLiteral("fileName"), img.fileName);
+        m.insert(QStringLiteral("mimeType"), img.mimeType);
+        out.append(m);
+    }
+    return out;
 }
 
-QString OverlayController::lastPhotoPath() const
+bool OverlayController::receiveShareConfiguration(const QVariantMap &configuration)
 {
-    return m_lastPhotoPath;
-}
+    const QString hintMime = configuration.value(QStringLiteral("mimeType")).toString();
+    const QVariantList resources = unpackVariantList(configuration.value(QStringLiteral("resources")));
 
-QString OverlayController::lastMimeType() const
-{
-    return m_lastMimeType;
-}
+    QStringList candidatePaths;
+    for (const QVariant &entry : resources) {
+        if (entry.type() == QVariant::String) {
+            const QString p = normalizeLocalImagePath(entry.toString());
+            if (!p.isEmpty()) {
+                candidatePaths.append(p);
+            }
+            continue;
+        }
+        const QVariantMap map = unpackVariantMap(entry);
+        const QVariant typeVar = map.value(QStringLiteral("type"));
+        const QString typeStr = typeVar.toString();
+        const bool isFilePath = typeStr.isEmpty()
+            || typeStr == QLatin1String("filePath")
+            || typeVar.toInt() == 2
+            || map.contains(QStringLiteral("path"))
+            || map.contains(QStringLiteral("filePath"));
+        if (!isFilePath) {
+            continue;
+        }
+        QString p = map.value(QStringLiteral("path")).toString();
+        if (p.isEmpty()) {
+            p = map.value(QStringLiteral("filePath")).toString();
+        }
+        p = normalizeLocalImagePath(p);
+        if (!p.isEmpty()) {
+            candidatePaths.append(p);
+        }
+    }
 
-bool OverlayController::overlayVisible() const
-{
-    return m_overlayVisible;
-}
+    int accepted = 0;
+    for (const QString &path : candidatePaths) {
+        if (stageImageFile(path, hintMime)) {
+            ++accepted;
+        }
+    }
 
-int OverlayController::shareCount() const
-{
-    return m_shareCount;
+    if (accepted == 0) {
+        return false;
+    }
+
+    if (!m_displayOff) {
+        presentOverlay();
+    }
+    return true;
 }
 
 void OverlayController::setInteractiveRect(int x, int y, int width, int height)
 {
-    const QRect nextRect = (width > 0 && height > 0) ? QRect(x, y, width, height) : QRect();
-    if (m_interactiveRect == nextRect) {
+    setInteractiveRects(x, y, width, height, 0, 0, 0, 0);
+}
+
+void OverlayController::setInteractiveRects(int bx, int by, int bw, int bh,
+                                            int px, int py, int pw, int ph)
+{
+    const QRect nextBtn = (bw > 0 && bh > 0) ? QRect(bx, by, bw, bh) : QRect();
+    const QRect nextPanel = (pw > 0 && ph > 0) ? QRect(px, py, pw, ph) : QRect();
+    if (m_buttonRect == nextBtn && m_panelRect == nextPanel) {
         return;
     }
-    m_interactiveRect = nextRect;
+    m_buttonRect = nextBtn;
+    m_panelRect = nextPanel;
     applyInputMask();
+}
+
+void OverlayController::saveButtonPosition(int x, int y)
+{
+    const QPoint nextPos(x, y);
+    if (m_buttonPos == nextPos) {
+        return;
+    }
+    m_buttonPos = nextPos;
+    emit buttonPosChanged();
 }
 
 void OverlayController::notifyOverlayDismissed()
 {
-    if (m_overlayVisible) {
-        m_overlayVisible = false;
-        emit overlayVisibleChanged(false);
-    }
-    m_interactiveRect = QRect();
-    if (m_view) {
-        if (m_view->isVisible()) {
-            m_view->hide();
-        }
-        m_releaseViewTimer.start();
-    }
+    hideAndScheduleRelease();
 }
 
 void OverlayController::notifyShareTriggered(const QString &filePath)
@@ -164,7 +317,14 @@ QString OverlayController::statusJson() const
     obj.insert(QStringLiteral("lastPhotoPath"), m_lastPhotoPath);
     obj.insert(QStringLiteral("lastMimeType"), m_lastMimeType);
     obj.insert(QStringLiteral("overlayVisible"), m_overlayVisible);
+    obj.insert(QStringLiteral("stagedCount"), m_stagedImages.size());
     obj.insert(QStringLiteral("shareCount"), m_shareCount);
+
+    QJsonArray stagedArr;
+    for (const StagedImage &img : m_stagedImages) {
+        stagedArr.append(img.filePath);
+    }
+    obj.insert(QStringLiteral("stagedImages"), stagedArr);
 
     QJsonArray dirs;
     if (m_watcher) {
@@ -175,29 +335,27 @@ QString OverlayController::statusJson() const
     obj.insert(QStringLiteral("watchedDirs"), dirs);
 
     QJsonObject rect;
-    rect.insert(QStringLiteral("x"), m_interactiveRect.x());
-    rect.insert(QStringLiteral("y"), m_interactiveRect.y());
-    rect.insert(QStringLiteral("width"), m_interactiveRect.width());
-    rect.insert(QStringLiteral("height"), m_interactiveRect.height());
+    rect.insert(QStringLiteral("x"), m_buttonRect.x());
+    rect.insert(QStringLiteral("y"), m_buttonRect.y());
+    rect.insert(QStringLiteral("width"), m_buttonRect.width());
+    rect.insert(QStringLiteral("height"), m_buttonRect.height());
     obj.insert(QStringLiteral("overlayRect"), rect);
+
+    QJsonObject panel;
+    panel.insert(QStringLiteral("x"), m_panelRect.x());
+    panel.insert(QStringLiteral("y"), m_panelRect.y());
+    panel.insert(QStringLiteral("width"), m_panelRect.width());
+    panel.insert(QStringLiteral("height"), m_panelRect.height());
+    obj.insert(QStringLiteral("panelRect"), panel);
 
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
 void OverlayController::showPhoto(const QString &filePath)
 {
-    const QFileInfo fi(filePath);
-    if (!fi.exists() || !fi.isReadable()) {
+    if (!stageImageFile(filePath)) {
         return;
     }
-
-    const QString absPath = fi.absoluteFilePath();
-    const QString mimeType = PhotoWatcher::detectMimeType(absPath);
-
-    m_lastPhotoPath = absPath;
-    m_lastMimeType = mimeType;
-    emit lastPhotoChanged(absPath, mimeType);
-    emit photoDetected(absPath);
 
     const bool useOverlay = (m_mode == QLatin1String(SnapShare::MODE_OVERLAY)
                              || m_mode == QLatin1String(SnapShare::MODE_BOTH));
@@ -205,39 +363,51 @@ void OverlayController::showPhoto(const QString &filePath)
                                   || m_mode == QLatin1String(SnapShare::MODE_BOTH));
 
     if (useOverlay && !m_displayOff) {
-        m_releaseViewTimer.stop();
-        ensureViewCreated();
-        if (m_view) {
-            if (QScreen *screen = QGuiApplication::primaryScreen()) {
-                m_view->setGeometry(screen->geometry());
-            }
-            applyWindowCategory();
-            if (!m_overlayVisible) {
-                m_overlayVisible = true;
-                emit overlayVisibleChanged(true);
-            }
-            if (!m_view->isVisible()) {
-                m_view->show();
-            }
-            triggerOverlayInQml(absPath, mimeType);
-            applyInputMask();
-        }
-    } else if (m_overlayVisible) {
-        dismiss();
+        presentOverlay();
+    } else if (!useOverlay && m_overlayVisible) {
+        hideAndScheduleRelease();
     }
 
     if (useNotification) {
-        publishNotification(absPath, fi.fileName());
+        publishNotification(m_lastPhotoPath, QFileInfo(m_lastPhotoPath).fileName());
     }
 }
 
 void OverlayController::dismiss()
 {
-    if (m_view && m_view->rootObject()) {
-        QMetaObject::invokeMethod(m_view->rootObject(), "dismissOverlay");
-    } else {
-        notifyOverlayDismissed();
+    dismissAll();
+}
+
+void OverlayController::dismissImage(const QString &filePath)
+{
+    const QString absPath = QFileInfo(filePath).absoluteFilePath();
+    int removed = 0;
+    for (int i = m_stagedImages.size() - 1; i >= 0; --i) {
+        if (m_stagedImages.at(i).filePath == filePath
+            || (!absPath.isEmpty() && m_stagedImages.at(i).filePath == absPath)) {
+            m_stagedImages.removeAt(i);
+            ++removed;
+        }
     }
+    if (removed == 0) {
+        return;
+    }
+    emit stagedImagesChanged();
+    if (m_stagedImages.isEmpty()) {
+        hideAndScheduleRelease();
+    }
+}
+
+void OverlayController::dismissAll()
+{
+    if (!m_stagedImages.isEmpty()) {
+        m_stagedImages.clear();
+        emit stagedImagesChanged();
+    }
+    if (m_view && m_view->rootObject()) {
+        QMetaObject::invokeMethod(m_view->rootObject(), "resetUiState");
+    }
+    hideAndScheduleRelease();
 }
 
 void OverlayController::setMode(const QString &mode)
@@ -255,7 +425,9 @@ void OverlayController::setMode(const QString &mode)
     saveSettings();
     emit modeChanged(m_mode);
     if (m_mode == QLatin1String(SnapShare::MODE_NOTIFICATION)) {
-        dismiss();
+        hideAndScheduleRelease();
+    } else if (!m_stagedImages.isEmpty() && !m_displayOff) {
+        presentOverlay();
     }
 }
 
@@ -314,14 +486,21 @@ void OverlayController::onDisplayStatusChanged(const QString &status)
         return;
     }
     m_displayOff = nextOff;
-    if (!m_displayOff) {
+    if (m_displayOff) {
+        if (m_overlayVisible) {
+            hideAndScheduleRelease();
+        }
+        if (m_view) {
+            m_releaseViewTimer.stop();
+            releaseView();
+        }
         return;
     }
-    if (m_overlayVisible) {
-        dismiss();
-    } else if (m_view) {
-        m_releaseViewTimer.stop();
-        releaseView();
+
+    if (!m_stagedImages.isEmpty()
+        && (m_mode == QLatin1String(SnapShare::MODE_OVERLAY)
+            || m_mode == QLatin1String(SnapShare::MODE_BOTH))) {
+        presentOverlay();
     }
 }
 
@@ -454,6 +633,96 @@ void OverlayController::publishNotification(const QString &filePath, const QStri
     });
 }
 
+bool OverlayController::stageImageFile(const QString &filePath, const QString &hintMimeType)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile() || !fi.isReadable()) {
+        return false;
+    }
+
+    const QString absPath = fi.absoluteFilePath();
+    const bool mimeIsImage = hintMimeType.startsWith(QLatin1String("image/"), Qt::CaseInsensitive);
+    if (!PhotoWatcher::isSupportedImageFile(absPath)
+        && !mimeIsImage
+        && QImageReader::imageFormat(absPath).isEmpty()) {
+        return false;
+    }
+
+    QString mimeType = PhotoWatcher::detectMimeType(absPath);
+    if (mimeType == QLatin1String("image/*") && mimeIsImage) {
+        mimeType = hintMimeType;
+    }
+
+    m_lastPhotoPath = absPath;
+    m_lastMimeType = mimeType;
+    emit lastPhotoChanged(absPath, mimeType);
+    emit photoDetected(absPath);
+
+    for (int i = 0; i < m_stagedImages.size(); ++i) {
+        if (m_stagedImages.at(i).filePath == absPath) {
+            if (i != 0) {
+                m_stagedImages.move(i, 0);
+                emit stagedImagesChanged();
+            }
+            return true;
+        }
+    }
+
+    StagedImage entry;
+    entry.filePath = absPath;
+    entry.fileName = fi.fileName();
+    entry.mimeType = mimeType;
+    m_stagedImages.prepend(entry);
+    while (m_stagedImages.size() > kMaxStagedImages) {
+        m_stagedImages.removeLast();
+    }
+    emit stagedImagesChanged();
+    return true;
+}
+
+void OverlayController::presentOverlay()
+{
+    if (m_stagedImages.isEmpty() || m_displayOff) {
+        return;
+    }
+    m_releaseViewTimer.stop();
+    ensureViewCreated();
+    if (!m_view) {
+        return;
+    }
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        m_view->setGeometry(screen->geometry());
+    }
+    applyWindowCategory();
+    if (!m_overlayVisible) {
+        m_overlayVisible = true;
+        emit overlayVisibleChanged(true);
+    }
+    if (!m_view->isVisible()) {
+        m_view->show();
+    }
+    if (m_view->rootObject()) {
+        QMetaObject::invokeMethod(m_view->rootObject(), "syncMaskNow");
+    }
+    applyInputMask();
+}
+
+void OverlayController::hideAndScheduleRelease()
+{
+    if (m_overlayVisible) {
+        m_overlayVisible = false;
+        emit overlayVisibleChanged(false);
+    }
+    m_buttonRect = QRect();
+    m_panelRect = QRect();
+    if (m_view) {
+        if (m_view->isVisible()) {
+            m_view->hide();
+        }
+        m_releaseViewTimer.start();
+    }
+}
+
 void OverlayController::ensureViewCreated()
 {
     m_releaseViewTimer.stop();
@@ -501,22 +770,16 @@ void OverlayController::applyInputMask()
     if (!m_view || !m_view->isVisible() || !m_overlayVisible) {
         return;
     }
-    if (m_interactiveRect.isValid() && !m_interactiveRect.isEmpty()) {
-        m_view->setMask(QRegion(m_interactiveRect));
+    QRegion mask;
+    if (m_buttonRect.isValid() && !m_buttonRect.isEmpty()) {
+        mask += m_buttonRect;
+    }
+    if (m_panelRect.isValid() && !m_panelRect.isEmpty()) {
+        mask += m_panelRect;
+    }
+    if (!mask.isEmpty()) {
+        m_view->setMask(mask);
     } else {
         m_view->setMask(QRegion(0, 0, 1, 1));
     }
-}
-
-void OverlayController::triggerOverlayInQml(const QString &filePath, const QString &mimeType)
-{
-    if (!m_view || !m_view->rootObject()) {
-        return;
-    }
-    QMetaObject::invokeMethod(
-        m_view->rootObject(),
-        "presentPhoto",
-        Q_ARG(QVariant, filePath),
-        Q_ARG(QVariant, mimeType)
-    );
 }
