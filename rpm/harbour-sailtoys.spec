@@ -1,6 +1,6 @@
 Name:       harbour-sailtoys
 Summary:    SailToys — quality-of-life manager and toys for Sailfish OS
-Version:    0.1.0
+Version:    0.2.0
 Release:    1
 License:    MIT
 URL:        https://github.com/ltuz/harbour-sailtoys
@@ -64,5 +64,8 @@ desktop-file-install --delete-original \
 %{_userunitdir}/%{name}-snapshare-daemon.service
 
 %changelog
+* Thu Dec 31 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.2.0-1
+- Release 0.2.0
+
 * Wed Dec 30 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.1.0-1
 - Initial SailToys release with systemd --user service grid, detail controls, and journal viewer
