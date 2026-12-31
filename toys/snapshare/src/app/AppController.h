@@ -19,10 +19,13 @@ class AppController : public QObject
     Q_PROPERTY(int shareCount READ shareCount NOTIFY stateChanged)
     Q_PROPERTY(QStringList watchedDirs READ watchedDirs NOTIFY stateChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY stateChanged)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
 
+    bool active() const;
+    void setActive(bool active);
     bool daemonRunning() const;
     bool serviceEnabled() const;
     QString mode() const;
@@ -45,6 +48,7 @@ public:
 
 signals:
     void stateChanged();
+    void activeChanged();
 
 private slots:
     void onModeChanged(const QString &mode);
@@ -61,6 +65,8 @@ private:
     void simulatePhotoOfflineFallback();
 
     QDBusServiceWatcher *m_serviceWatcher = nullptr;
+    bool m_active = true;
+    bool m_dirty = false;
     bool m_daemonRunning = false;
     bool m_serviceEnabled = false;
     QString m_mode = QStringLiteral("overlay");

@@ -10,6 +10,7 @@ Page {
 
     SnapShareController {
         id: appController
+        active: Qt.application.active && page.status === PageStatus.Active
     }
 
     ShareAction {

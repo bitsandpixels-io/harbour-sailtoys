@@ -351,6 +351,12 @@ void SystemdUserManager::onUnitNew(const QString &unitName, const QDBusObjectPat
     if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
         return;
     }
+    if (!m_metadataDirty) {
+        const auto it = m_metaCache.constFind(unitName);
+        if (it != m_metaCache.constEnd() && !it->isToy) {
+            return;
+        }
+    }
     scheduleRefresh();
 }
 
@@ -358,6 +364,12 @@ void SystemdUserManager::onUnitRemoved(const QString &unitName, const QDBusObjec
 {
     if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
         return;
+    }
+    if (!m_metadataDirty) {
+        const auto it = m_metaCache.constFind(unitName);
+        if (it != m_metaCache.constEnd() && !it->isToy) {
+            return;
+        }
     }
     scheduleRefresh();
 }
@@ -384,6 +396,12 @@ void SystemdUserManager::onJobRemoved(uint,
     }
 
     if (!wasPending && unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
+        if (!m_metadataDirty) {
+            const auto it = m_metaCache.constFind(unitName);
+            if (it != m_metaCache.constEnd() && !it->isToy) {
+                return;
+            }
+        }
         scheduleRefresh();
     }
 }

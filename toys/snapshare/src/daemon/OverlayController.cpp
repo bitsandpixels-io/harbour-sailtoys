@@ -294,8 +294,14 @@ void OverlayController::onDisplayStatusChanged(const QString &status)
         return;
     }
     m_displayOff = nextOff;
-    if (m_displayOff && (m_overlayVisible || m_view)) {
+    if (!m_displayOff) {
+        return;
+    }
+    if (m_overlayVisible) {
         dismiss();
+    } else if (m_view) {
+        m_releaseViewTimer.stop();
+        releaseView();
     }
 }
 

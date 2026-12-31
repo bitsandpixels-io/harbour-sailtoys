@@ -53,6 +53,10 @@ AppController::AppController(QObject *parent)
         this
     );
     connect(m_serviceWatcher, &QDBusServiceWatcher::serviceRegistered, this, [this]() {
+        if (!m_active) {
+            m_dirty = true;
+            return;
+        }
         refresh();
     });
     connect(m_serviceWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this]() {
@@ -60,11 +64,30 @@ AppController::AppController(QObject *parent)
         m_overlayVisible = false;
         m_watchedDirs = QStringList{ PhotoWatcher::defaultCameraDirectory() };
         m_statusMessage = QStringLiteral("Daemon stopped");
+        if (!m_active) {
+            m_dirty = true;
+            return;
+        }
         emit stateChanged();
     });
 
     connectDaemonSignals();
     QTimer::singleShot(0, this, &AppController::refresh);
+}
+
+bool AppController::active() const { return m_active; }
+
+void AppController::setActive(bool active)
+{
+    if (m_active == active) {
+        return;
+    }
+    m_active = active;
+    emit activeChanged();
+    if (m_active && m_dirty) {
+        m_dirty = false;
+        refresh();
+    }
 }
 
 bool AppController::daemonRunning() const { return m_daemonRunning; }
@@ -80,6 +103,7 @@ QString AppController::statusMessage() const { return m_statusMessage; }
 
 void AppController::refresh()
 {
+    m_dirty = false;
     queryUnitFileState();
     queryDaemonStatus();
 }
@@ -196,6 +220,10 @@ void AppController::onModeChanged(const QString &mode)
 {
     if (m_mode != mode) {
         m_mode = mode;
+        if (!m_active) {
+            m_dirty = true;
+            return;
+        }
         emit stateChanged();
     }
 }
@@ -209,6 +237,10 @@ void AppController::onWatchScreenshotsChanged(bool enabled)
         dirs << PhotoWatcher::defaultScreenshotsDirectory();
     }
     m_watchedDirs = dirs;
+    if (!m_active) {
+        m_dirty = true;
+        return;
+    }
     emit stateChanged();
 }
 
@@ -216,6 +248,10 @@ void AppController::onLastPhotoChanged(const QString &filePath, const QString &m
 {
     m_lastPhotoPath = filePath;
     m_lastMimeType = mimeType;
+    if (!m_active) {
+        m_dirty = true;
+        return;
+    }
     emit stateChanged();
 }
 
@@ -223,6 +259,10 @@ void AppController::onOverlayVisibleChanged(bool visible)
 {
     if (m_overlayVisible != visible) {
         m_overlayVisible = visible;
+        if (!m_active) {
+            m_dirty = true;
+            return;
+        }
         emit stateChanged();
     }
 }
@@ -231,6 +271,10 @@ void AppController::onShareCountChanged(int count)
 {
     if (m_shareCount != count) {
         m_shareCount = count;
+        if (!m_active) {
+            m_dirty = true;
+            return;
+        }
         emit stateChanged();
     }
 }
