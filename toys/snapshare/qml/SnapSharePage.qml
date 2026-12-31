@@ -1,10 +1,16 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 import Sailfish.Share 1.0
+import harbour.sailtoys.snapshare 1.0
 
 Page {
     id: page
+    objectName: "snapShareToyPage"
     allowedOrientations: Orientation.All
+
+    SnapShareController {
+        id: appController
+    }
 
     ShareAction {
         id: directShareAction
@@ -38,7 +44,7 @@ Page {
             spacing: Theme.paddingMedium
 
             PageHeader {
-                title: qsTr("SnapShare PoC")
+                title: qsTr("SnapShare")
             }
 
             SectionHeader {

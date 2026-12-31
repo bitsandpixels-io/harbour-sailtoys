@@ -91,7 +91,6 @@ public:
     Q_INVOKABLE void setServiceEnabled(const QString &unitName, bool enabled);
     Q_INVOKABLE void getUnitDetails(const QString &unitName);
     Q_INVOKABLE void getJournalLogs(const QString &unitName, int maxLines = 80);
-    Q_INVOKABLE void openToyUi(const QString &unitName);
 
     // Pure static parsing & classification helpers (deterministically unit-testable)
     static QString formatDisplayName(const QString &unitName);
@@ -114,11 +113,10 @@ public:
                                    bool isToy,
                                    const QStringList &installedIcons = QStringList(),
                                    const QString &iconDir = QStringLiteral("/usr/share/icons/hicolor/128x128/apps"));
-    static QStringList defaultDesktopDirs();
-    static QString resolveDesktopFile(const QString &unitName,
-                                      const QString &unitFileContent = QString(),
-                                      const QStringList &desktopDirs = defaultDesktopDirs());
-    static QVariantMap parseDesktopEntry(const QString &content);
+    static QStringList defaultToyDirs();
+    static QString resolveToyPage(const QString &unitName,
+                                  const QString &unitFileContent = QString(),
+                                  const QStringList &toyDirs = defaultToyDirs());
     static QString cleanJournalOutput(const QString &rawOutput);
 
 signals:
@@ -133,7 +131,6 @@ signals:
                                 const QString &action,
                                 bool success,
                                 const QString &message);
-    void toyUiOpened(const QString &unitName, bool success, const QString &message);
 
 private slots:
     void onUnitNew(const QString &unitName, const QDBusObjectPath &unitPath);
@@ -149,7 +146,7 @@ private:
         QString fragmentPath;
         bool isToy = false;
         QString iconSource;
-        QString desktopFile;
+        QString uiPage;
         QString description;
     };
 

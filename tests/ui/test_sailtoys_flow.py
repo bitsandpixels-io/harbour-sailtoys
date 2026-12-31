@@ -26,7 +26,6 @@ DUMMY_UNIT = "harbour-sailtoys-testdummy.service"
 DUMMY_UNIT_PATH = f"~/.config/systemd/user/{DUMMY_UNIT}"
 DUMMY_LOG_MARKER = "SAILTOYS_E2E_LOG_MARKER"
 SNAPSHARE_UNIT = "harbour-sailtoys-snapshare-daemon.service"
-SNAPSHARE_BIN = "harbour-sailtoys-snapshare"
 
 _OUT_DIR_ENV = os.environ.get("SAILTOYS_UI_OUT_DIR", "").strip()
 OUT_DIR = Path(_OUT_DIR_ENV) if _OUT_DIR_ENV else ROOT_DIR / "build" / "ui-test"
@@ -134,14 +133,12 @@ class SailToysUITest(unittest.TestCase):
         )
 
         cls.ui.run_remote("pkill -f '[s]ailjail.*harbour-sailtoys' >/dev/null 2>&1 || true")
-        cls.ui.run_remote(f"pkill -f '/usr/bin/[h]arbour-sailtoys-snapshare($| )' >/dev/null 2>&1 || true")
         pids = cls.ui.launch(direct=True, wait_s=3.5)
         assert pids, "harbour-sailtoys did not start"
         time.sleep(1.5)
 
     @classmethod
     def tearDownClass(cls):
-        cls.ui.run_remote(f"pkill -f '/usr/bin/[h]arbour-sailtoys-snapshare($| )' >/dev/null 2>&1 || true")
         cls.ui.stop()
         cls._cleanup_dummy_service()
 
@@ -301,7 +298,21 @@ class SailToysUITest(unittest.TestCase):
         self.assertIn(DUMMY_LOG_MARKER, jout)
         self.assertEqual(self.pid(), pid_before)
 
-    def test_03_open_snapshare_ui_from_toy_detail(self):
+    def test_03_tile_opens_embedded_snapshare_ui_and_pulley_opens_config(self):
+        # Verify SnapShare ships no standalone GUI binary or launcher .desktop file,
+        # only the daemon binary and embedded SailToys QML page.
+        check_out = self.ui.run_remote(
+            "test ! -e /usr/bin/harbour-sailtoys-snapshare && "
+            "test ! -e /usr/share/applications/harbour-sailtoys-snapshare.desktop && "
+            "test -x /usr/bin/harbour-sailtoys-snapshare-daemon && "
+            "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapSharePage.qml && "
+            "echo PACKAGING_OK"
+        ).strip()
+        self.assertEqual(check_out, "PACKAGING_OK")
+
+        pid_before = self.pid()
+        self.assertTrue(bool(pid_before))
+
         # Swipe back in the header/top area (above TextArea) to pop UnitDetailPage -> MainPage
         self.ui.swipe(
             self.layout.w * 0.20,
@@ -312,26 +323,48 @@ class SailToysUITest(unittest.TestCase):
         )
         time.sleep(1.0)
 
-        # Open SnapShare daemon's UnitDetailPage
+        # Tapping SnapShare's tile on MainPage opens its embedded UI page inside SailToys.
         self.tap(self.layout.tile_body(self.snapshare_index), wait=1.5)
-        self.shot("05_snapshare_unit_detail")
+        self.shot("05_snapshare_opened_from_tile")
+        self.assertEqual(self.pid(), pid_before)
+        external_ui = self.ui.run_remote(
+            "pgrep -f '/usr/bin/[h]arbour-sailtoys-snapshare($| )' || true"
+        ).strip()
+        self.assertEqual(external_ui, "", "SnapShare UI should run inside SailToys, not a separate binary")
 
-        # Tap the "Open" button to invoke SnapShare's UI
-        self.tap(self.layout.detail_open_btn, wait=2.5)
-
-        deadline = time.time() + 6.0
-        snap_pid = ""
-        while time.time() < deadline:
-            snap_pid = self.ui.run_remote(
-                "pgrep -f '[h]arbour-sailtoys-snapshare($| )' | head -1 || true"
-            ).strip()
-            if snap_pid:
-                break
-            time.sleep(0.3)
-
-        self.assertTrue(bool(snap_pid), "Tapping Open did not launch harbour-sailtoys-snapshare UI")
+        # Swipe back inside SnapSharePage -> returns seamlessly to SailToys MainPage.
+        self.ui.swipe(
+            self.layout.w * 0.20,
+            self.layout.h * 0.14,
+            self.layout.w * 0.85,
+            self.layout.h * 0.14,
+            duration_ms=280,
+        )
         time.sleep(1.0)
-        self.shot("06_snapshare_opened_from_sailtoys")
+
+        # Open Configuration from MainPage PullDownMenu (3 items: Search, Configuration, Refresh).
+        pull_start_y = self.layout.h * 0.55
+        pull_end_y = pull_start_y + self.layout.sm * 3.5
+        self.ui.swipe(
+            self.layout.w * 0.50,
+            pull_start_y,
+            self.layout.w * 0.50,
+            pull_end_y,
+            duration_ms=800,
+            steps=40,
+        )
+        time.sleep(1.5)
+        self.shot("06_configuration_page")
+
+        # Tap SnapShare row on ConfigurationPage -> opens UnitDetailPage (configuration).
+        row_y = self.layout.header_h + (self.snapshare_index + 0.5) * self.layout.md
+        self.tap((self.layout.w * 0.50, row_y), wait=1.5)
+        self.shot("07_snapshare_config_detail")
+
+        # Verify Open button on UnitDetailPage also pushes SnapShare's embedded UI inside SailToys.
+        self.tap(self.layout.detail_open_btn, wait=1.5)
+        self.assertEqual(self.pid(), pid_before)
+        self.shot("08_snapshare_opened_from_config")
 
 
 if __name__ == "__main__":

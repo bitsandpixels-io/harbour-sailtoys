@@ -44,8 +44,8 @@ and invokes Sailfish.Share in one tap without requiring SailToys.
 %make_install
 %if 0%{!?__debug_package:1}
 strip %{buildroot}%{_bindir}/%{name}
-strip %{buildroot}%{_bindir}/%{name}-snapshare
 strip %{buildroot}%{_bindir}/%{name}-snapshare-daemon
+strip --strip-unneeded %{buildroot}%{_libdir}/qt5/qml/harbour/sailtoys/snapshare/*.so
 %endif
 
 desktop-file-install --delete-original \
@@ -61,10 +61,10 @@ desktop-file-install --delete-original \
 
 %files snapshare
 %defattr(-,root,root,-)
-%{_bindir}/%{name}-snapshare
 %{_bindir}/%{name}-snapshare-daemon
+%{_libdir}/qt5/qml/harbour/sailtoys/snapshare
+%{_datadir}/%{name}/toys/snapshare
 %{_datadir}/%{name}-snapshare
-%{_datadir}/applications/%{name}-snapshare.desktop
 %{_datadir}/icons/hicolor/*/apps/%{name}-snapshare.png
 %{_userunitdir}/%{name}-snapshare-daemon.service
 

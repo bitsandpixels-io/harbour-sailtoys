@@ -39,6 +39,12 @@ Page {
                 }
             }
             MenuItem {
+                objectName: "configurationMenuItem"
+                text: qsTr("Configuration")
+                enabled: systemdManager.serviceModel.toyCount > 0
+                onClicked: pageStack.push(Qt.resolvedUrl("ConfigurationPage.qml"))
+            }
+            MenuItem {
                 text: qsTr("Refresh")
                 onClicked: systemdManager.refresh()
             }
@@ -103,13 +109,17 @@ Page {
                         bottom: actionRow.top
                     }
                     onClicked: {
-                        pageStack.push(Qt.resolvedUrl("UnitDetailPage.qml"), {
-                            unitName: model.unitName,
-                            displayName: model.displayName,
-                            iconSource: model.iconSource,
-                            desktopFile: model.desktopFile,
-                            isToy: model.isToy
-                        })
+                        if (model.hasUi) {
+                            appWindow.openToyPage(model.uiPage)
+                        } else {
+                            pageStack.push(Qt.resolvedUrl("UnitDetailPage.qml"), {
+                                unitName: model.unitName,
+                                displayName: model.displayName,
+                                iconSource: model.iconSource,
+                                uiPage: model.uiPage,
+                                isToy: model.isToy
+                            })
+                        }
                     }
 
                     // Auto-start pill in top-left corner when enabled

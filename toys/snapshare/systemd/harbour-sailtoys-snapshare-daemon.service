@@ -1,5 +1,7 @@
 [Unit]
 Description=SnapShare photo capture watcher and quick-share overlay daemon
+X-SailToys=true
+X-SailToys-Page=snapshare/SnapSharePage.qml
 After=dbus.socket pre-user-session.target lipstick.service
 Requires=dbus.socket pre-user-session.target lipstick.service
 

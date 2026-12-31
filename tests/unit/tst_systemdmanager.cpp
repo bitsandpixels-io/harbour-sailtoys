@@ -425,77 +425,96 @@ private slots:
         QCOMPARE(manager.pendingRefresh(), false);
     }
 
-    void parsesDesktopEntriesAndResolvesToyUi()
+    void resolvesEmbeddedToyPages()
     {
-        const QString snapDesktop = QStringLiteral(
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "X-Nemo-Application-Type=silica-qt5\n"
-            "Name=SnapShare\n"
-            "Exec=/usr/bin/harbour-sailtoys-snapshare %u\n"
-        );
-        const QVariantMap parsed = SystemdUserManager::parseDesktopEntry(snapDesktop);
-        QCOMPARE(parsed.value(QStringLiteral("valid")).toBool(), true);
-        QCOMPARE(parsed.value(QStringLiteral("program")).toString(),
-                 QStringLiteral("/usr/bin/harbour-sailtoys-snapshare"));
-        QCOMPARE(parsed.value(QStringLiteral("arguments")).toStringList(), QStringList());
-        QCOMPARE(parsed.value(QStringLiteral("appType")).toString(),
-                 QStringLiteral("silica-qt5"));
-        QCOMPARE(parsed.value(QStringLiteral("name")).toString(), QStringLiteral("SnapShare"));
-
-        const QString hiddenDesktop = QStringLiteral(
-            "[Desktop Entry]\n"
-            "Type=Application\n"
-            "Name=HiddenApp\n"
-            "Exec=/usr/bin/hidden\n"
-            "NoDisplay=true\n"
-        );
-        QCOMPARE(SystemdUserManager::parseDesktopEntry(hiddenDesktop)
-                     .value(QStringLiteral("valid")).toBool(),
-                 false);
+        QVERIFY(SystemdUserManager::defaultToyDirs().contains(
+            QStringLiteral("/usr/share/harbour-sailtoys/toys")));
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        const QString toysRoot = dir.path();
 
-        auto writeFile = [&dir](const QString &name, const QString &text) {
-            QFile f(QDir(dir.path()).filePath(name));
-            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        auto writeFile = [&toysRoot](const QString &relPath, const QString &text) -> QString {
+            const QString fullPath = QDir(toysRoot).filePath(relPath);
+            if (!QDir().mkpath(QFileInfo(fullPath).absolutePath())) {
+                return QString();
+            }
+            QFile f(fullPath);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                return QString();
+            }
             f.write(text.toUtf8());
             f.close();
+            return fullPath;
         };
 
-        writeFile(QStringLiteral("harbour-sailtoys-snapshare.desktop"), snapDesktop);
-        writeFile(QStringLiteral("harbour-sailtoys.desktop"), snapDesktop);
-        writeFile(QStringLiteral("harbour-hidden.desktop"), hiddenDesktop);
+        const QString snapPage = writeFile(
+            QStringLiteral("snapshare/SnapSharePage.qml"),
+            QStringLiteral("import QtQuick 2.6\nItem {}\n"));
+        QVERIFY(!snapPage.isEmpty());
+        const QString convMainPage = writeFile(
+            QStringLiteral("convtoy/MainPage.qml"),
+            QStringLiteral("import QtQuick 2.6\nItem {}\n"));
+        QVERIFY(!convMainPage.isEmpty());
+        const QString singlePage = writeFile(
+            QStringLiteral("singletoy.qml"),
+            QStringLiteral("import QtQuick 2.6\nItem {}\n"));
+        QVERIFY(!singlePage.isEmpty());
+        QVERIFY(!writeFile(QStringLiteral("notqml.txt"), QStringLiteral("ignored")).isEmpty());
 
-        const QString resolvedSnap = SystemdUserManager::resolveDesktopFile(
-            QStringLiteral("harbour-sailtoys-snapshare-daemon.service"),
-            QString(),
-            QStringList{ dir.path() });
-        QCOMPARE(QFileInfo(resolvedSnap).fileName(),
-                 QStringLiteral("harbour-sailtoys-snapshare.desktop"));
+        // Explicit X-SailToys-Page relative path in unit file
+        const QString explicitRelUnit = QStringLiteral(
+            "[Unit]\nDescription=SnapShare\nX-SailToys=true\nX-SailToys-Page=snapshare/SnapSharePage.qml\n");
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("harbour-sailtoys-snapshare-daemon.service"),
+                     explicitRelUnit,
+                     QStringList{ toysRoot }),
+                 QUrl::fromLocalFile(snapPage).toString());
 
-        // Must ignore NoDisplay=true and must never resolve SailToys' own desktop file.
-        QCOMPARE(SystemdUserManager::resolveDesktopFile(
-                     QStringLiteral("harbour-hidden.service"),
-                     QString(),
-                     QStringList{ dir.path() }),
+        // Explicit X-SailToys-Page absolute path in unit file
+        const QString explicitAbsUnit = QStringLiteral(
+            "[Unit]\nDescription=SnapShare\nX-SailToys-Page=%1\n").arg(snapPage);
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("custom-toy.service"),
+                     explicitAbsUnit,
+                     QStringList{ toysRoot }),
+                 QUrl::fromLocalFile(snapPage).toString());
+
+        // Rejects traversal and non-QML targets
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("bad.service"),
+                     QStringLiteral("[Unit]\nX-SailToys-Page=../snapshare/SnapSharePage.qml\n"),
+                     QStringList{ toysRoot }),
                  QString());
-        QCOMPARE(SystemdUserManager::resolveDesktopFile(
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("bad.service"),
+                     QStringLiteral("[Unit]\nX-SailToys-Page=notqml.txt\n"),
+                     QStringList{ toysRoot }),
+                 QString());
+
+        // Convention discovery: <cand>/MainPage.qml and <cand>.qml
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("harbour-sailtoys-convtoy-daemon.service"),
+                     QString(),
+                     QStringList{ toysRoot }),
+                 QUrl::fromLocalFile(convMainPage).toString());
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("harbour-sailtoys-singletoy.service"),
+                     QString(),
+                     QStringList{ toysRoot }),
+                 QUrl::fromLocalFile(singlePage).toString());
+
+        // Never resolves a page for harbour-sailtoys itself or missing toys
+        QCOMPARE(SystemdUserManager::resolveToyPage(
                      QStringLiteral("harbour-sailtoys.service"),
                      QString(),
-                     QStringList{ dir.path() }),
+                     QStringList{ toysRoot }),
                  QString());
-
-        // Explicit X-SailToys-Desktop override in the unit file works too.
-        const QString explicitUnit = QStringLiteral(
-            "[Unit]\nDescription=Custom\nX-SailToys-Desktop=harbour-sailtoys-snapshare\n");
-        const QString resolvedExplicit = SystemdUserManager::resolveDesktopFile(
-            QStringLiteral("custom-toy.service"),
-            explicitUnit,
-            QStringList{ dir.path() });
-        QCOMPARE(QFileInfo(resolvedExplicit).fileName(),
-                 QStringLiteral("harbour-sailtoys-snapshare.desktop"));
+        QCOMPARE(SystemdUserManager::resolveToyPage(
+                     QStringLiteral("unknown-service.service"),
+                     QString(),
+                     QStringList{ toysRoot }),
+                 QString());
     }
 };
 

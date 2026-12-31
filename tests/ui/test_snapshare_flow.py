@@ -13,7 +13,7 @@ from typing import Any, Dict
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
-from sfdk_ui import EmulatorUI  # noqa: E402
+from sfdk_ui import APP_NAME, EmulatorUI  # noqa: E402
 
 _OUT_DIR_ENV = os.environ.get("SNAPSHARE_UI_OUT_DIR", "").strip()
 OUT_DIR = Path(_OUT_DIR_ENV) if _OUT_DIR_ENV else ROOT_DIR / "build" / "ui-test" / "snapshare"
@@ -21,8 +21,6 @@ if not OUT_DIR.is_absolute():
     OUT_DIR = ROOT_DIR / OUT_DIR
 else:
     OUT_DIR = OUT_DIR / "snapshare"
-
-SNAPSHARE_BIN = "/usr/bin/harbour-sailtoys-snapshare"
 
 
 class TestSnapShareFlow(unittest.TestCase):
@@ -56,34 +54,68 @@ class TestSnapShareFlow(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         try:
-            cls._stop_snapshare()
+            cls._stop_sailtoys()
             cls._dbus_call("dismiss")
         except Exception:
             pass
 
     @classmethod
-    def _launch_snapshare(cls, wait_s: float = 2.5) -> str:
+    def _launch_snapshare_page(cls, wait_s: float = 2.5) -> str:
         cls.ui.wake()
         cls.ui.keep_awake(True)
-        return cls._run_user(
-            f"pkill -f '^{SNAPSHARE_BIN}($| )' >/dev/null 2>&1 || true; "
-            "systemctl --user stop sfdk-ui-snapshare.service >/dev/null 2>&1 || true; "
-            "sleep 0.2; "
-            "systemd-run --user --no-block --collect --unit=sfdk-ui-snapshare "
-            "--setenv=DBUS_SESSION_BUS_ADDRESS=\"$DBUS_SESSION_BUS_ADDRESS\" "
-            "--setenv=XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" "
-            "--setenv=WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" "
-            f"{SNAPSHARE_BIN} >/dev/null; "
-            f"sleep {wait_s}; "
-            f"pgrep -f '^{SNAPSHARE_BIN}($| )' || true"
-        ).strip()
+        pids = cls.ui.launch(direct=True, wait_s=wait_s)
+        if not pids:
+            return ""
+
+        geom = cls.ui.geometry()
+        theme = cls.ui.theme_metrics()
+        w = float(geom["width"])
+        h = float(geom["height"])
+        is_landscape = w > h
+        cols = 3 if is_landscape else 2
+        cell_w = w / cols
+        cell_h = round(cell_w * 1.15)
+        header_h = theme["itemSizeSmall"] if is_landscape else theme["itemSizeLarge"]
+        xs = theme["itemSizeExtraSmall"]
+
+        # SnapShare is the first/only SailToy when no testdummy is installed; resolve index dynamically.
+        out = cls._run_user(
+            "systemctl --user list-units --type=service --all --no-pager --plain --no-legend; "
+            "systemctl --user list-unit-files --type=service --no-pager --no-legend"
+        )
+        toy_names = []
+        seen = set()
+        for line in out.splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            u = parts[0]
+            if not u.endswith(".service") or u.endswith("@.service") or u in seen:
+                continue
+            seen.add(u)
+            if u.startswith("harbour-sailtoys-") or "snapshare" in u.lower():
+                disp = u[:-8]
+                if disp.startswith("harbour-sailtoys-"):
+                    disp = disp[len("harbour-sailtoys-"):]
+                toy_names.append((disp.lower(), u))
+        toy_names.sort()
+        idx = 0
+        for i, (_, u) in enumerate(toy_names):
+            if u == "harbour-sailtoys-snapshare-daemon.service":
+                idx = i
+                break
+
+        col = idx % cols
+        row = idx // cols
+        tap_x = col * cell_w + cell_w * 0.5
+        tap_y = header_h + row * cell_h + (cell_h - xs) * 0.45
+        cls.ui.click(tap_x, tap_y, duration_ms=80)
+        time.sleep(1.5)
+        return pids
 
     @classmethod
-    def _stop_snapshare(cls) -> None:
-        cls._run_user(
-            f"pkill -f '^{SNAPSHARE_BIN}($| )' >/dev/null 2>&1 || true; "
-            "systemctl --user stop sfdk-ui-snapshare.service >/dev/null 2>&1 || true"
-        )
+    def _stop_sailtoys(cls) -> None:
+        cls.ui.stop()
 
     @classmethod
     def _run_user(cls, cmd: str) -> str:
@@ -262,13 +294,13 @@ PYEOF"""
         time.sleep(0.8)
         self._capture_full_screenshot(OUT_DIR / "04_notification_mode.png")
 
-    def test_03_control_app_launches_and_simulates_photo(self) -> None:
+    def test_03_embedded_snapshare_page_opens_and_simulates_photo(self) -> None:
         self._dbus_call("setMode", "string:overlay")
         self._dbus_call("dismiss")
 
-        pids = self._launch_snapshare(wait_s=2.5)
-        self.assertTrue(bool(pids), "harbour-sailtoys-snapshare control app failed to start")
-        self._capture_full_screenshot(OUT_DIR / "05_control_app.png")
+        pids = self._launch_snapshare_page(wait_s=2.5)
+        self.assertTrue(bool(pids), f"{APP_NAME} failed to start")
+        self._capture_full_screenshot(OUT_DIR / "05_embedded_snapshare_page.png")
 
         sim_path = self._dbus_call("simulatePhoto")
         self.assertTrue(sim_path.endswith(".png"), f"Unexpected simulatePhoto output: {sim_path}")
@@ -278,9 +310,9 @@ PYEOF"""
             timeout_s=6.0,
         )
         self.assertTrue(status["overlayVisible"])
-        self._capture_full_screenshot(OUT_DIR / "06_control_app_with_overlay.png")
+        self._capture_full_screenshot(OUT_DIR / "06_embedded_page_with_overlay.png")
         self._dbus_call("dismiss")
-        self._stop_snapshare()
+        self._stop_sailtoys()
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ public:
         UnitFileStateRole,
         FragmentPathRole,
         IconSourceRole,
-        DesktopFileRole,
+        UiPageRole,
         IsToyRole,
         IsActiveRole,
         IsEnabledRole,

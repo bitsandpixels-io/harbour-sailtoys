@@ -57,46 +57,51 @@ target_link_options(${SNAPSHARE_PROJECT}-daemon PRIVATE
     -Wl,-z,noexecstack
 )
 
-add_executable(${SNAPSHARE_PROJECT}
+add_library(harboursailtoyssnapshareqml SHARED
     src/app/AppController.h
     src/app/AppController.cpp
-    src/app/main.cpp
+    src/qml/SnapSharePlugin.h
+    src/qml/SnapSharePlugin.cpp
 )
 
-target_include_directories(${SNAPSHARE_PROJECT} PRIVATE
-    ${SAILFISH_INCLUDE_DIRS}
+target_include_directories(harboursailtoyssnapshareqml PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
 )
 
-target_link_libraries(${SNAPSHARE_PROJECT} PRIVATE
+target_link_libraries(harboursailtoyssnapshareqml PRIVATE
     snapshare_core
     Qt5::Qml
-    Qt5::Quick
     Qt5::DBus
-    ${SAILFISH_LDFLAGS}
 )
 
-target_compile_options(${SNAPSHARE_PROJECT} PRIVATE
+target_compile_options(harboursailtoyssnapshareqml PRIVATE
     -Wall
     -Wextra
     -fstack-protector-strong
 )
-target_compile_definitions(${SNAPSHARE_PROJECT} PRIVATE
+target_compile_definitions(harboursailtoyssnapshareqml PRIVATE
     $<$<CONFIG:Debug>:QT_QML_DEBUG>
     $<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=2>
 )
-target_link_options(${SNAPSHARE_PROJECT} PRIVATE
+target_link_options(harboursailtoyssnapshareqml PRIVATE
     -Wl,-z,relro,-z,now
     -Wl,-z,noexecstack
 )
 
-install(TARGETS ${SNAPSHARE_PROJECT} ${SNAPSHARE_PROJECT}-daemon
+install(TARGETS ${SNAPSHARE_PROJECT}-daemon
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-install(DIRECTORY qml
-    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${SNAPSHARE_PROJECT}
+install(TARGETS harboursailtoyssnapshareqml
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/qt5/qml/harbour/sailtoys/snapshare
 )
-install(FILES ${SNAPSHARE_PROJECT}.desktop
-    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/applications
+install(FILES src/qml/qmldir
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/qt5/qml/harbour/sailtoys/snapshare
+)
+install(FILES qml/SnapSharePage.qml
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/harbour-sailtoys/toys/snapshare
+)
+install(DIRECTORY qml/overlay
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${SNAPSHARE_PROJECT}/qml
 )
 install(FILES systemd/${SNAPSHARE_PROJECT}-daemon.service
     DESTINATION lib/systemd/user

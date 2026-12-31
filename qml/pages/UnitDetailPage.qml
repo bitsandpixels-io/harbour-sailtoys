@@ -8,8 +8,8 @@ Page {
     property string unitName: ""
     property string displayName: ""
     property string iconSource: "image://theme/icon-m-service-devices"
-    property string desktopFile: ""
-    readonly property bool hasUi: desktopFile.length > 0 || (details.hasUi === true)
+    property string uiPage: ""
+    readonly property bool hasUi: uiPage.length > 0 || (details.hasUi === true)
     property bool isToy: false
     property var details: ({})
     property string journalLogs: ""
@@ -42,8 +42,8 @@ Page {
         onUnitDetailsLoaded: {
             if (unitName === page.unitName) {
                 page.details = details
-                if (details.desktopFile && details.desktopFile.length > 0) {
-                    page.desktopFile = details.desktopFile
+                if (details.uiPage && details.uiPage.length > 0) {
+                    page.uiPage = details.uiPage
                 }
             }
         }
@@ -207,7 +207,9 @@ Page {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 visible: page.hasUi
                 text: qsTr("Open")
-                onClicked: systemdManager.openToyUi(page.unitName)
+                onClicked: appWindow.openToyPage(
+                    page.uiPage.length > 0 ? page.uiPage : (page.details.uiPage || "")
+                )
             }
 
             TextSwitch {

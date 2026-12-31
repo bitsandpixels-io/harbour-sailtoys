@@ -12,6 +12,18 @@ ApplicationWindow {
     cover: Qt.resolvedUrl("cover/CoverPage.qml")
     allowedOrientations: defaultAllowedOrientations
 
+    function openToyPage(uiPageUrl) {
+        if (!uiPageUrl || uiPageUrl.length === 0) {
+            return
+        }
+        var comp = Qt.createComponent(uiPageUrl)
+        if (comp.status === Component.Error) {
+            notificationBanner.show(comp.errorString(), true)
+            return
+        }
+        pageStack.push(comp)
+    }
+
     Binding {
         target: systemdManager
         property: "appActive"
