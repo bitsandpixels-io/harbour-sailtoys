@@ -19,7 +19,7 @@ Item {
     readonly property bool activeVisible: overlayController.overlayVisible && overlayController.stagedCount > 0
 
     function syncMask() {
-        if (mainButtonMouseArea.drag.active) {
+        if (!activeVisible || mainButtonMouseArea.drag.active) {
             return
         }
         maskSyncTimer.restart()
@@ -42,16 +42,16 @@ Item {
         var py = 0
         var pw = 0
         var ph = 0
-        if (confirmDismissAllVisible) {
-            px = Math.round(confirmDialog.x)
-            py = Math.round(confirmDialog.y)
-            pw = Math.round(confirmDialog.width)
-            ph = Math.round(confirmDialog.height)
-        } else if (expanded) {
-            px = Math.round(carouselPanel.x)
-            py = Math.round(carouselPanel.y)
-            pw = Math.round(carouselPanel.width)
-            ph = Math.round(carouselPanel.height)
+        if (confirmDismissAllVisible && confirmDialogLoader.item) {
+            px = Math.round(confirmDialogLoader.item.x)
+            py = Math.round(confirmDialogLoader.item.y)
+            pw = Math.round(confirmDialogLoader.item.width)
+            ph = Math.round(confirmDialogLoader.item.height)
+        } else if (expanded && carouselLoader.item) {
+            px = Math.round(carouselLoader.item.x)
+            py = Math.round(carouselLoader.item.y)
+            pw = Math.round(carouselLoader.item.width)
+            ph = Math.round(carouselLoader.item.height)
         }
         overlayController.setInteractiveRects(bx, by, bw, bh, px, py, pw, ph)
     }
@@ -103,6 +103,7 @@ Item {
     onConfirmDismissAllVisibleChanged: syncMask()
     onActiveVisibleChanged: {
         if (!activeVisible) {
+            maskSyncTimer.stop()
             confirmDismissAllVisible = false
             expanded = false
         } else {
@@ -113,7 +114,7 @@ Item {
 
     Timer {
         id: maskSyncTimer
-        interval: 16
+        interval: 35
         repeat: false
         onTriggered: root.applyMaskNow()
     }
@@ -173,11 +174,11 @@ Item {
                     bottomMargin: Math.max(8, Math.round(parent.height * 0.21))
                 }
                 source: (root.activeVisible && overlayController.stagedCount >= 3)
-                        ? ("file://" + overlayController.stagedImages[2].filePath)
+                        ? ("file://" + overlayController.stagedFilePath(2))
                         : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                cache: false
+                cache: true
                 smooth: true
                 antialiasing: true
                 sourceSize.width: 144
@@ -208,11 +209,11 @@ Item {
                     bottomMargin: Math.max(8, Math.round(parent.height * 0.21))
                 }
                 source: (root.activeVisible && overlayController.stagedCount >= 2)
-                        ? ("file://" + overlayController.stagedImages[1].filePath)
+                        ? ("file://" + overlayController.stagedFilePath(1))
                         : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                cache: false
+                cache: true
                 smooth: true
                 antialiasing: true
                 sourceSize.width: 144
@@ -248,11 +249,11 @@ Item {
                 Image {
                     anchors.fill: parent
                     source: (root.activeVisible && overlayController.stagedCount >= 1)
-                            ? ("file://" + overlayController.stagedImages[0].filePath)
+                            ? ("file://" + overlayController.stagedFilePath(0))
                             : ""
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
-                    cache: false
+                    cache: true
                     smooth: true
                     sourceSize.width: 144
                     sourceSize.height: 144
@@ -347,273 +348,281 @@ Item {
         }
     }
 
-    // Expanded image carousel panel
-    Rectangle {
-        id: carouselPanel
-        objectName: "floatingCarouselPanel"
-        visible: root.activeVisible && root.expanded && !root.confirmDismissAllVisible
-        width: root.panelWidth
-        height: root.panelHeight
-        x: Math.min(Math.max(root.edgeMargin, mainButton.x + mainButton.width - width),
-                    Math.max(root.edgeMargin, root.width - width - root.edgeMargin))
-        y: {
-            var belowY = mainButton.y + mainButton.height + root.edgeMargin
-            if (belowY + height <= root.height - root.edgeMargin) {
-                return belowY
+    // Lazily instantiated expanded image carousel panel
+    Loader {
+        id: carouselLoader
+        active: root.activeVisible && root.expanded && !root.confirmDismissAllVisible
+        onLoaded: root.syncMask()
+        onActiveChanged: root.syncMask()
+
+        sourceComponent: Rectangle {
+            id: carouselPanel
+            objectName: "floatingCarouselPanel"
+            width: root.panelWidth
+            height: root.panelHeight
+            x: Math.min(Math.max(root.edgeMargin, mainButton.x + mainButton.width - width),
+                        Math.max(root.edgeMargin, root.width - width - root.edgeMargin))
+            y: {
+                var belowY = mainButton.y + mainButton.height + root.edgeMargin
+                if (belowY + height <= root.height - root.edgeMargin) {
+                    return belowY
+                }
+                return Math.max(root.edgeMargin * 2, mainButton.y - height - root.edgeMargin)
             }
-            return Math.max(root.edgeMargin * 2, mainButton.y - height - root.edgeMargin)
-        }
-        radius: Theme.paddingMedium
-        color: "#f0101820"
-        border.width: Math.max(2, Math.round(Theme.dp(2)))
-        border.color: "#cc5ee0d4"
-        clip: true
+            radius: Theme.paddingMedium
+            color: "#f0101820"
+            border.width: Math.max(2, Math.round(Theme.dp(2)))
+            border.color: "#cc5ee0d4"
+            clip: true
 
-        onXChanged: root.syncMask()
-        onYChanged: root.syncMask()
-        onWidthChanged: root.syncMask()
-        onHeightChanged: root.syncMask()
-        onVisibleChanged: root.syncMask()
+            onXChanged: root.syncMask()
+            onYChanged: root.syncMask()
+            onWidthChanged: root.syncMask()
+            onHeightChanged: root.syncMask()
 
-        Column {
-            anchors {
-                fill: parent
-                margins: Theme.paddingSmall
-            }
-            spacing: Theme.paddingSmall / 2
+            Column {
+                anchors {
+                    fill: parent
+                    margins: Theme.paddingSmall
+                }
+                spacing: Theme.paddingSmall / 2
 
-            Row {
-                width: parent.width
-                spacing: Theme.paddingSmall
+                Row {
+                    width: parent.width
+                    spacing: Theme.paddingSmall
 
-                Label {
-                    text: qsTr("Images (%1)").arg(overlayController.stagedCount)
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    font.bold: true
-                    color: Theme.highlightColor
+                    Label {
+                        text: qsTr("Images (%1)").arg(overlayController.stagedCount)
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        font.bold: true
+                        color: Theme.highlightColor
+                    }
+
+                    Label {
+                        width: parent.width - x
+                        horizontalAlignment: Text.AlignRight
+                        text: qsTr("Hold image to share")
+                        font.pixelSize: Theme.fontSizeTiny
+                        color: Theme.secondaryColor
+                        elide: Text.ElideRight
+                    }
                 }
 
-                Label {
-                    width: parent.width - x
-                    horizontalAlignment: Text.AlignRight
-                    text: qsTr("Hold image to share")
-                    font.pixelSize: Theme.fontSizeTiny
-                    color: Theme.secondaryColor
-                    elide: Text.ElideRight
-                }
-            }
+                ListView {
+                    id: carouselView
+                    objectName: "imageCarouselList"
+                    width: parent.width
+                    height: parent.height - Theme.fontSizeExtraSmall - Theme.paddingMedium * 1.4
+                    orientation: ListView.Horizontal
+                    snapMode: ListView.SnapOneItem
+                    highlightRangeMode: ListView.StrictlyEnforceRange
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    cacheBuffer: 1
+                    model: overlayController.stagedImages
 
-            ListView {
-                id: carouselView
-                objectName: "imageCarouselList"
-                width: parent.width
-                height: parent.height - Theme.fontSizeExtraSmall - Theme.paddingMedium * 1.4
-                orientation: ListView.Horizontal
-                snapMode: ListView.SnapOneItem
-                highlightRangeMode: ListView.StrictlyEnforceRange
-                boundsBehavior: Flickable.StopAtBounds
-                clip: true
-                cacheBuffer: 1
-                model: overlayController.stagedImages
-
-                delegate: Item {
-                    width: carouselView.width
-                    height: carouselView.height
-
-                    Rectangle {
-                        anchors {
-                            fill: parent
-                            margins: Theme.paddingSmall / 2
-                        }
-                        radius: Math.max(3, Math.round(Theme.dp(3)))
-                        color: cardArea.pressed ? "#eaeaea" : "#ffffff"
-                        border.width: 1
-                        border.color: "#60000000"
-                        clip: true
+                    delegate: Item {
+                        width: carouselView.width
+                        height: carouselView.height
 
                         Rectangle {
-                            id: photoFrame
                             anchors {
-                                top: parent.top
-                                left: parent.left
-                                right: parent.right
-                                bottom: fileLabel.top
-                                topMargin: Theme.paddingSmall * 0.7
-                                leftMargin: Theme.paddingSmall * 0.7
-                                rightMargin: Theme.paddingSmall * 0.7
-                                bottomMargin: Theme.paddingSmall * 0.35
-                            }
-                            color: "#15202b"
-                            clip: true
-
-                            Image {
-                                anchors.fill: parent
-                                source: (root.activeVisible && root.expanded && modelData.filePath)
-                                        ? ("file://" + modelData.filePath)
-                                        : ""
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                cache: false
-                                sourceSize.width: 360
-                                sourceSize.height: 360
-                            }
-                        }
-
-                        MouseArea {
-                            id: cardArea
-                            objectName: "carouselImageArea"
-                            anchors.fill: parent
-                            onPressAndHold: {
-                                root.triggerSharePhoto(modelData.filePath, modelData.mimeType)
-                            }
-                        }
-
-                        // Overlaid dismiss button (does not delete file on disk)
-                        Rectangle {
-                            id: itemDismissButton
-                            objectName: "carouselDismissButton"
-                            anchors {
-                                top: photoFrame.top
-                                right: photoFrame.right
+                                fill: parent
                                 margins: Theme.paddingSmall / 2
                             }
-                            width: dismissLabel.implicitWidth + Theme.paddingMedium
-                            height: Theme.iconSizeSmallPlus
-                            radius: height / 2
-                            color: itemDismissArea.pressed ? "#e6d9534f" : "#cc000000"
+                            radius: Math.max(3, Math.round(Theme.dp(3)))
+                            color: cardArea.pressed ? "#eaeaea" : "#ffffff"
                             border.width: 1
-                            border.color: "#80ffffff"
+                            border.color: "#60000000"
+                            clip: true
 
-                            Label {
-                                id: dismissLabel
-                                anchors.centerIn: parent
-                                text: qsTr("Dismiss")
-                                font.pixelSize: Theme.fontSizeTiny
-                                font.bold: true
-                                color: "white"
+                            Rectangle {
+                                id: photoFrame
+                                anchors {
+                                    top: parent.top
+                                    left: parent.left
+                                    right: parent.right
+                                    bottom: fileLabel.top
+                                    topMargin: Theme.paddingSmall * 0.7
+                                    leftMargin: Theme.paddingSmall * 0.7
+                                    rightMargin: Theme.paddingSmall * 0.7
+                                    bottomMargin: Theme.paddingSmall * 0.35
+                                }
+                                color: "#15202b"
+                                clip: true
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: modelData.filePath ? ("file://" + modelData.filePath) : ""
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    cache: true
+                                    sourceSize.width: 360
+                                    sourceSize.height: 360
+                                }
                             }
 
                             MouseArea {
-                                id: itemDismissArea
+                                id: cardArea
+                                objectName: "carouselImageArea"
                                 anchors.fill: parent
-                                onClicked: overlayController.dismissImage(modelData.filePath)
+                                onPressAndHold: {
+                                    root.triggerSharePhoto(modelData.filePath, modelData.mimeType)
+                                }
                             }
-                        }
 
-                        Label {
-                            id: fileLabel
-                            anchors {
-                                left: parent.left
-                                right: parent.right
-                                bottom: parent.bottom
-                                leftMargin: Theme.paddingSmall
-                                rightMargin: Theme.paddingSmall
-                                bottomMargin: Theme.paddingSmall * 0.45
+                            // Overlaid dismiss button (does not delete file on disk)
+                            Rectangle {
+                                id: itemDismissButton
+                                objectName: "carouselDismissButton"
+                                anchors {
+                                    top: photoFrame.top
+                                    right: photoFrame.right
+                                    margins: Theme.paddingSmall / 2
+                                }
+                                width: dismissLabel.implicitWidth + Theme.paddingMedium
+                                height: Theme.iconSizeSmallPlus
+                                radius: height / 2
+                                color: itemDismissArea.pressed ? "#e6d9534f" : "#cc000000"
+                                border.width: 1
+                                border.color: "#80ffffff"
+
+                                Label {
+                                    id: dismissLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("Dismiss")
+                                    font.pixelSize: Theme.fontSizeTiny
+                                    font.bold: true
+                                    color: "white"
+                                }
+
+                                MouseArea {
+                                    id: itemDismissArea
+                                    anchors.fill: parent
+                                    onClicked: overlayController.dismissImage(modelData.filePath)
+                                }
                             }
-                            text: modelData.fileName
-                            font.pixelSize: Theme.fontSizeTiny
-                            color: "#222222"
-                            elide: Text.ElideMiddle
-                            horizontalAlignment: Text.AlignHCenter
+
+                            Label {
+                                id: fileLabel
+                                anchors {
+                                    left: parent.left
+                                    right: parent.right
+                                    bottom: parent.bottom
+                                    leftMargin: Theme.paddingSmall
+                                    rightMargin: Theme.paddingSmall
+                                    bottomMargin: Theme.paddingSmall * 0.45
+                                }
+                                text: modelData.fileName
+                                font.pixelSize: Theme.fontSizeTiny
+                                color: "#222222"
+                                elide: Text.ElideMiddle
+                                horizontalAlignment: Text.AlignHCenter
+                            }
                         }
                     }
                 }
-            }
 
-            // Carousel indicator dots
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Theme.paddingSmall / 2
-                visible: carouselView.count > 1
+                // Carousel indicator dots
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: Theme.paddingSmall / 2
+                    visible: carouselView.count > 1
 
-                Repeater {
-                    model: carouselView.count
-                    Rectangle {
-                        width: Theme.paddingSmall * 0.8
-                        height: Theme.paddingSmall * 0.8
-                        radius: width / 2
-                        color: index === carouselView.currentIndex ? "#5ee0d4" : "#55ffffff"
+                    Repeater {
+                        model: carouselView.count
+                        Rectangle {
+                            width: Theme.paddingSmall * 0.8
+                            height: Theme.paddingSmall * 0.8
+                            radius: width / 2
+                            color: index === carouselView.currentIndex ? "#5ee0d4" : "#55ffffff"
+                        }
                     }
                 }
             }
         }
     }
 
-    // Confirmation dialog for "dismiss all" on long-press of main button while expanded
-    Rectangle {
-        id: confirmDialog
-        objectName: "dismissAllConfirmDialog"
-        visible: root.activeVisible && root.confirmDismissAllVisible
-        width: root.dialogWidth
-        height: confirmCol.height + Theme.paddingLarge * 1.4
-        x: Math.round((root.width - width) / 2)
-        y: {
-            var belowY = mainButton.y + mainButton.height + root.edgeMargin
-            if (belowY + height <= root.height - root.edgeMargin) {
-                return belowY
+    // Lazily instantiated confirmation dialog for "dismiss all"
+    Loader {
+        id: confirmDialogLoader
+        active: root.activeVisible && root.confirmDismissAllVisible
+        onLoaded: root.syncMask()
+        onActiveChanged: root.syncMask()
+
+        sourceComponent: Rectangle {
+            id: confirmDialog
+            objectName: "dismissAllConfirmDialog"
+            width: root.dialogWidth
+            height: confirmCol.height + Theme.paddingLarge * 1.4
+            x: Math.round((root.width - width) / 2)
+            y: {
+                var belowY = mainButton.y + mainButton.height + root.edgeMargin
+                if (belowY + height <= root.height - root.edgeMargin) {
+                    return belowY
+                }
+                return Math.max(root.edgeMargin * 2, mainButton.y - height - root.edgeMargin)
             }
-            return Math.max(root.edgeMargin * 2, mainButton.y - height - root.edgeMargin)
-        }
-        radius: Theme.paddingMedium
-        color: "#f5101820"
-        border.width: Math.max(2, Math.round(Theme.dp(2)))
-        border.color: "#f44336"
+            radius: Theme.paddingMedium
+            color: "#f5101820"
+            border.width: Math.max(2, Math.round(Theme.dp(2)))
+            border.color: "#f44336"
 
-        onXChanged: root.syncMask()
-        onYChanged: root.syncMask()
-        onWidthChanged: root.syncMask()
-        onHeightChanged: root.syncMask()
-        onVisibleChanged: root.syncMask()
+            onXChanged: root.syncMask()
+            onYChanged: root.syncMask()
+            onWidthChanged: root.syncMask()
+            onHeightChanged: root.syncMask()
 
-        Column {
-            id: confirmCol
-            anchors {
-                centerIn: parent
-                margins: Theme.paddingMedium
-            }
-            width: parent.width - Theme.paddingLarge * 2
-            spacing: Theme.paddingMedium
-
-            Label {
-                width: parent.width
-                text: qsTr("Dismiss all images?")
-                font.pixelSize: Theme.fontSizeMedium
-                font.bold: true
-                color: Theme.primaryColor
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Label {
-                width: parent.width
-                text: overlayController.stagedCount === 1
-                      ? qsTr("Remove this image from SnapShare? The file on disk will not be deleted.")
-                      : qsTr("Remove %1 images from SnapShare? Files on disk will not be deleted.")
-                            .arg(overlayController.stagedCount)
-                font.pixelSize: Theme.fontSizeExtraSmall
-                color: Theme.secondaryColor
-                wrapMode: Text.Wrap
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Row {
-                width: parent.width
+            Column {
+                id: confirmCol
+                anchors {
+                    centerIn: parent
+                    margins: Theme.paddingMedium
+                }
+                width: parent.width - Theme.paddingLarge * 2
                 spacing: Theme.paddingMedium
 
-                Button {
-                    objectName: "cancelDismissAllButton"
-                    width: (parent.width - parent.spacing) / 2
-                    text: qsTr("Cancel")
-                    onClicked: root.confirmDismissAllVisible = false
+                Label {
+                    width: parent.width
+                    text: qsTr("Dismiss all images?")
+                    font.pixelSize: Theme.fontSizeMedium
+                    font.bold: true
+                    color: Theme.primaryColor
+                    horizontalAlignment: Text.AlignHCenter
                 }
 
-                Button {
-                    objectName: "confirmDismissAllButton"
-                    width: (parent.width - parent.spacing) / 2
-                    text: qsTr("Dismiss all")
-                    onClicked: {
-                        root.confirmDismissAllVisible = false
-                        root.expanded = false
-                        overlayController.dismissAll()
+                Label {
+                    width: parent.width
+                    text: overlayController.stagedCount === 1
+                          ? qsTr("Remove this image from SnapShare? The file on disk will not be deleted.")
+                          : qsTr("Remove %1 images from SnapShare? Files on disk will not be deleted.")
+                                .arg(overlayController.stagedCount)
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    color: Theme.secondaryColor
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: Theme.paddingMedium
+
+                    Button {
+                        objectName: "cancelDismissAllButton"
+                        width: (parent.width - parent.spacing) / 2
+                        text: qsTr("Cancel")
+                        onClicked: root.confirmDismissAllVisible = false
+                    }
+
+                    Button {
+                        objectName: "confirmDismissAllButton"
+                        width: (parent.width - parent.spacing) / 2
+                        text: qsTr("Dismiss all")
+                        onClicked: {
+                            root.confirmDismissAllVisible = false
+                            root.expanded = false
+                            overlayController.dismissAll()
+                        }
                     }
                 }
             }

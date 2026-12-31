@@ -141,6 +141,7 @@ private slots:
 private:
     struct UnitMetaCache {
         QString fragmentPath;
+        qint64 mtimeMs = -1;
         bool isToy = false;
         QString iconSource;
         QString uiPage;
@@ -150,11 +151,16 @@ private:
     struct PendingJob {
         QString unitName;
         QString action;
+        QTimer *fallbackTimer = nullptr;
     };
 
     void registerDBusMetaTypes();
     void subscribeToSystemd();
+    void unsubscribeFromSystemd();
+    void maybeUnsubscribeWhenIdle();
+    bool shouldIgnoreRuntimeSignal(const QString &unitName) const;
     void scheduleRefresh();
+    void refreshInternal(bool includeUnitFiles);
     void finishRefresh();
     void runUnitControlAction(const QString &unitName,
                               const QString &action,
@@ -162,13 +168,24 @@ private:
     void completeServiceAction(const QString &unitName,
                                const QString &action,
                                bool success,
-                               const QString &detail = QString());
+                               const QString &detail = QString(),
+                               bool unitFilesChanged = false);
 
     void setBusy(bool busy);
     void setLastError(const QString &error);
     void setStatusMessage(const QString &message);
 
     static QStringList scanInstalledAppIcons(const QString &iconDir);
+    static QHash<QString, QString> buildIconMap(const QStringList &installedIcons);
+    static QHash<QString, QString> scanToyPages(const QStringList &toyDirs);
+    static QString resolveUnitIconFast(const QString &unitName,
+                                       bool isToy,
+                                       const QHash<QString, QString> &iconMap,
+                                       const QString &iconDir);
+    static QString resolveToyPageFast(const QString &unitName,
+                                      const QString &unitFileContent,
+                                      const QHash<QString, QString> &toyPageIndex,
+                                      const QStringList &toyDirs);
     static QString findUnitFilePath(const QString &unitName);
     static QString readUnitFileText(const QString &path);
     static QString extractDescriptionFromUnitFile(const QString &content);
@@ -177,17 +194,23 @@ private:
     QTimer *m_refreshCoalesceTimer;
     bool m_busy = false;
     bool m_appActive = true;
+    bool m_systemdSubscribed = false;
     bool m_pendingRefresh = false;
     bool m_metadataDirty = true;
+    bool m_unitFilesLoaded = false;
+    bool m_unitFilesDirty = true;
     bool m_iconsScanned = false;
     QString m_lastError;
     QString m_statusMessage;
 
     QStringList m_cachedInstalledIcons;
+    QHash<QString, QString> m_iconByLowerBase;
+    QHash<QString, QString> m_toyPageIndex;
     QHash<QString, UnitMetaCache> m_metaCache;
 
     bool m_refreshInProgress = false;
     bool m_refreshQueued = false;
+    bool m_refreshQueuedIncludeFiles = false;
     int m_refreshPendingCalls = 0;
     bool m_refreshUnitsOk = false;
     bool m_refreshFilesOk = false;
@@ -195,7 +218,10 @@ private:
     QVector<ServiceUnit> m_pendingUnits;
     QMap<QString, QString> m_pendingUnitFiles;
     QMap<QString, QString> m_pendingFragmentPaths;
+    QMap<QString, QString> m_cachedUnitFiles;
+    QMap<QString, QString> m_cachedFragmentPaths;
 
+    int m_inFlightControlCalls = 0;
     QHash<QString, PendingJob> m_pendingJobs;
     QHash<QString, QString> m_recentCompletedJobs;
 };

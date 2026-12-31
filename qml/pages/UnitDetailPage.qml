@@ -12,6 +12,7 @@ Page {
     readonly property bool hasUi: uiPage.length > 0 || (details.hasUi === true)
     property bool isToy: false
     property var details: ({})
+    property bool pendingReload: false
 
     function stateColor(activeState) {
         if (activeState === "active") {
@@ -30,10 +31,23 @@ Page {
         if (!unitName || unitName.length === 0) {
             return
         }
+        pendingReload = false
         systemdManager.getUnitDetails(unitName)
     }
 
+    function flushPendingReload() {
+        if (pendingReload && status === PageStatus.Active && Qt.application.active) {
+            reloadDetails()
+        }
+    }
+
     Component.onCompleted: reloadDetails()
+    onStatusChanged: flushPendingReload()
+
+    Connections {
+        target: Qt.application
+        onActiveChanged: page.flushPendingReload()
+    }
 
     Connections {
         target: systemdManager
@@ -47,7 +61,11 @@ Page {
         }
         onServiceActionCompleted: {
             if (unitName === page.unitName) {
-                page.reloadDetails()
+                if (page.status === PageStatus.Active && Qt.application.active) {
+                    page.reloadDetails()
+                } else {
+                    page.pendingReload = true
+                }
             }
         }
     }

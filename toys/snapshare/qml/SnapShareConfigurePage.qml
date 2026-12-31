@@ -17,16 +17,24 @@ Page {
     }
 
     function openFolderPicker() {
-        var initialPath = StandardPaths.pictures
+        if (page.controller) {
+            page.controller.clearError()
+        }
         var dialog = pageStack.push(folderPickerComponent, {
             title: qsTr("Select folder"),
-            path: initialPath
+            path: StandardPaths.home
         })
         dialog.accepted.connect(function() {
             if (dialog.selectedPath && dialog.selectedPath.length > 0 && page.controller) {
                 page.controller.addWatchedDir(dialog.selectedPath)
             }
         })
+    }
+
+    onStatusChanged: {
+        if (status === PageStatus.Inactive && page.controller) {
+            page.controller.clearError()
+        }
     }
 
     Component {
@@ -98,6 +106,33 @@ Page {
                         page.controller.addWatchedDir(page.controller.defaultScreenshotsDir)
                     }
                 }
+            }
+
+            TextSwitch {
+                text: qsTr("Downloads")
+                description: page.controller ? page.controller.defaultDownloadsDir : ""
+                automaticCheck: false
+                checked: page.controller ? page.isWatched(page.controller.defaultDownloadsDir, page.controller.watchedDirs) : false
+                onClicked: {
+                    if (!page.controller) {
+                        return
+                    }
+                    if (checked) {
+                        page.controller.removeWatchedDir(page.controller.defaultDownloadsDir)
+                    } else {
+                        page.controller.addWatchedDir(page.controller.defaultDownloadsDir)
+                    }
+                }
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: page.controller && page.controller.errorMessage.length > 0
+                color: Theme.errorColor
+                font.pixelSize: Theme.fontSizeSmall
+                wrapMode: Text.Wrap
+                text: page.controller ? page.controller.errorMessage : ""
             }
 
             SectionHeader {

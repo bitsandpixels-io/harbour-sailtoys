@@ -16,12 +16,7 @@ ApplicationWindow {
         if (!uiPageUrl || uiPageUrl.length === 0) {
             return
         }
-        var comp = Qt.createComponent(uiPageUrl)
-        if (comp.status === Component.Error) {
-            notificationBanner.show(comp.errorString(), true)
-            return
-        }
-        pageStack.push(comp)
+        pageStack.push(uiPageUrl)
     }
 
     Binding {
@@ -31,9 +26,21 @@ ApplicationWindow {
     }
 
     Connections {
+        target: Qt.application
+        onActiveChanged: {
+            if (!Qt.application.active) {
+                hideTimer.stop()
+                notificationBanner.shown = false
+            }
+        }
+    }
+
+    Connections {
         target: systemdManager
         onServiceActionCompleted: {
-            notificationBanner.show(message, !success)
+            if (Qt.application.active) {
+                notificationBanner.show(message, !success)
+            }
         }
     }
 
@@ -45,7 +52,7 @@ ApplicationWindow {
         property bool shown: false
 
         function show(message, errorFlag) {
-            if (!message || message.length === 0) {
+            if (!Qt.application.active || !message || message.length === 0) {
                 return
             }
             text = message

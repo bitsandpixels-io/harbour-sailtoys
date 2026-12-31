@@ -289,12 +289,6 @@ Page {
             }
         }
 
-        ViewPlaceholder {
-            enabled: gridView.count === 0 && !systemdManager.busy
-            text: qsTr("No matching user services")
-            hintText: qsTr("Pull down to refresh or switch filter mode")
-        }
-
         VerticalScrollDecorator { }
     }
 }

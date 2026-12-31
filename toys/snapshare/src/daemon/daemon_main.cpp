@@ -6,13 +6,49 @@
 #include <QDBusError>
 #include <QDebug>
 #include <QGuiApplication>
+#include <QSocketNotifier>
+#include <cerrno>
 #include <csignal>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
+volatile sig_atomic_t g_sigWriteFd = -1;
+
 void handleUnixSignal(int)
 {
-    QGuiApplication::quit();
+    const int savedErrno = errno;
+    const int fd = static_cast<int>(g_sigWriteFd);
+    if (fd >= 0) {
+        const char sigByte = 1;
+        const ssize_t ignored = ::write(fd, &sigByte, sizeof(sigByte));
+        Q_UNUSED(ignored);
+    }
+    errno = savedErrno;
 }
+
+struct SignalPipeGuard {
+    int fds[2] = { -1, -1 };
+    QSocketNotifier *notifier = nullptr;
+
+    ~SignalPipeGuard()
+    {
+        std::signal(SIGINT, SIG_DFL);
+        std::signal(SIGTERM, SIG_DFL);
+        g_sigWriteFd = -1;
+        if (notifier) {
+            notifier->setEnabled(false);
+        }
+        if (fds[0] >= 0) {
+            ::close(fds[0]);
+            fds[0] = -1;
+        }
+        if (fds[1] >= 0) {
+            ::close(fds[1]);
+            fds[1] = -1;
+        }
+    }
+};
 } // namespace
 
 int main(int argc, char *argv[])
@@ -22,8 +58,20 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("harbour-sailtoys-snapshare-daemon"));
     app.setQuitOnLastWindowClosed(false);
 
-    std::signal(SIGINT, handleUnixSignal);
-    std::signal(SIGTERM, handleUnixSignal);
+    SignalPipeGuard sigGuard;
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sigGuard.fds) == 0) {
+        g_sigWriteFd = static_cast<sig_atomic_t>(sigGuard.fds[0]);
+        sigGuard.notifier = new QSocketNotifier(sigGuard.fds[1], QSocketNotifier::Read, &app);
+        QObject::connect(sigGuard.notifier, &QSocketNotifier::activated, &app, [&sigGuard]() {
+            sigGuard.notifier->setEnabled(false);
+            char buf[16];
+            while (::read(sigGuard.fds[1], buf, sizeof(buf)) > 0) {
+            }
+            QGuiApplication::quit();
+        });
+        std::signal(SIGINT, handleUnixSignal);
+        std::signal(SIGTERM, handleUnixSignal);
+    }
 
     PhotoWatcher watcher;
     OverlayController controller(&watcher);

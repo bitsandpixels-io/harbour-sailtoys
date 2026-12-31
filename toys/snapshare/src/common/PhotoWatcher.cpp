@@ -15,18 +15,33 @@
 #include <QTimer>
 
 #include <cerrno>
+#include <limits>
 #include <sys/inotify.h>
 #include <unistd.h>
 
 namespace {
 constexpr int kMaxRetryAttempts = 3;
-constexpr int kRetryDelaysMs[kMaxRetryAttempts] = { 100, 400, 1000 };
+constexpr int kRetryDelaysMs[kMaxRetryAttempts] = { 200, 600, 1500 };
+constexpr int kMaxPendingFiles = 16;
+constexpr qint64 kRetryCoalesceWindowMs = 25;
 constexpr uint32_t kWatchMask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF;
+
+QByteArray probeImageFormat(const QString &filePath)
+{
+    QImageReader reader(filePath);
+    reader.setDecideFormatFromContent(true);
+    return reader.format().toLower();
+}
 } // namespace
 
 PhotoWatcher::PhotoWatcher(QObject *parent)
     : QObject(parent)
 {
+    m_clock.start();
+    m_retryTimer.setSingleShot(true);
+    m_retryTimer.setTimerType(Qt::CoarseTimer);
+    connect(&m_retryTimer, &QTimer::timeout, this, &PhotoWatcher::onRetryTimeout);
+
     m_inotifyFd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (m_inotifyFd < 0) {
         qWarning() << "PhotoWatcher: inotify_init1 failed:" << errno;
@@ -34,6 +49,7 @@ PhotoWatcher::PhotoWatcher(QObject *parent)
     }
 
     m_notifier = new QSocketNotifier(m_inotifyFd, QSocketNotifier::Read, this);
+    m_notifier->setEnabled(false);
     connect(m_notifier, SIGNAL(activated(int)),
             this, SLOT(onInotifyActivated()));
 }
@@ -59,10 +75,14 @@ void PhotoWatcher::setWatchedDirectories(const QStringList &dirs)
     QStringList nextDirs;
     QStringList absNextDirs;
     for (const QString &rawDir : dirs) {
-        const QString cleanDir = QDir::cleanPath(rawDir.trimmed());
-        if (!cleanDir.isEmpty() && !nextDirs.contains(cleanDir)) {
+        const QString cleanDir = normalizeDirectoryPath(rawDir);
+        if (cleanDir.isEmpty()) {
+            continue;
+        }
+        const QString absPath = QDir(cleanDir).absolutePath();
+        if (!absNextDirs.contains(absPath)) {
             nextDirs.append(cleanDir);
-            absNextDirs.append(QDir(cleanDir).absolutePath());
+            absNextDirs.append(absPath);
         }
     }
 
@@ -81,43 +101,48 @@ void PhotoWatcher::setWatchedDirectories(const QStringList &dirs)
         for (int wd : toRemove) {
             const QString removedDir = m_wdToDir.take(wd);
             ::inotify_rm_watch(m_inotifyFd, wd);
-            const QString prefix = removedDir + QLatin1Char('/');
-            const QList<QString> pendingKeys = m_pending.keys();
-            for (const QString &pendingPath : pendingKeys) {
-                if (pendingPath.startsWith(prefix)) {
-                    clearPending(pendingPath);
-                }
-            }
+            clearPendingForDirectory(removedDir);
         }
     }
+
+    const QStringList autoCreateDefaults = {
+        defaultCameraDirectory(),
+        defaultScreenshotsDirectory(),
+        defaultDownloadsDirectory()
+    };
 
     QStringList activeDirs;
     for (const QString &cleanDir : nextDirs) {
         QDir dir(cleanDir);
-        if (!dir.exists()) {
+        if (!dir.exists() && autoCreateDefaults.contains(cleanDir)) {
             dir.mkpath(QStringLiteral("."));
         }
-        if (!dir.exists()) {
+        if (!isAccessibleDirectory(cleanDir)) {
+            qWarning() << "PhotoWatcher: directory is not accessible:" << cleanDir;
             continue;
         }
-        const QString absPath = dir.absolutePath();
-        activeDirs.append(cleanDir);
 
-        bool alreadyWatched = false;
+        const QString absPath = dir.absolutePath();
+        bool watched = false;
         for (auto it = m_wdToDir.constBegin(); it != m_wdToDir.constEnd(); ++it) {
             if (it.value() == absPath) {
-                alreadyWatched = true;
+                watched = true;
                 break;
             }
         }
-        if (!alreadyWatched && m_inotifyFd >= 0) {
+        if (!watched && m_inotifyFd >= 0) {
             const QByteArray encoded = QFile::encodeName(absPath);
             const int wd = ::inotify_add_watch(m_inotifyFd, encoded.constData(), kWatchMask);
             if (wd >= 0) {
                 m_wdToDir.insert(wd, absPath);
+                watched = true;
             } else {
                 qWarning() << "PhotoWatcher: inotify_add_watch failed for" << cleanDir << "errno:" << errno;
             }
+        }
+
+        if (watched) {
+            activeDirs.append(cleanDir);
         }
     }
 
@@ -152,6 +177,43 @@ QString PhotoWatcher::defaultScreenshotsDirectory()
         pictures = QDir::homePath() + QStringLiteral("/Pictures");
     }
     return QDir::cleanPath(pictures + QStringLiteral("/Screenshots"));
+}
+
+QString PhotoWatcher::defaultDownloadsDirectory()
+{
+    QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloads.isEmpty()) {
+        downloads = QDir::homePath() + QStringLiteral("/Downloads");
+    }
+    return QDir::cleanPath(downloads);
+}
+
+QString PhotoWatcher::normalizeDirectoryPath(const QString &dirPath)
+{
+    QString trimmed = dirPath.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    if (trimmed == QLatin1String("~")) {
+        trimmed = QDir::homePath();
+    } else if (trimmed.startsWith(QLatin1String("~/"))) {
+        trimmed = QDir::homePath() + trimmed.mid(1);
+    }
+    return QDir::cleanPath(trimmed);
+}
+
+bool PhotoWatcher::isAccessibleDirectory(const QString &dirPath)
+{
+    const QString clean = normalizeDirectoryPath(dirPath);
+    if (clean.isEmpty()) {
+        return false;
+    }
+    const QFileInfo fi(clean);
+    if (!fi.exists() || !fi.isDir()) {
+        return false;
+    }
+    const QByteArray encoded = QFile::encodeName(fi.absoluteFilePath());
+    return ::access(encoded.constData(), R_OK | X_OK) == 0;
 }
 
 bool PhotoWatcher::isSupportedImageFile(const QString &filePath)
@@ -242,6 +304,7 @@ void PhotoWatcher::onInotifyActivated()
         return;
     }
 
+    bool dirsPruned = false;
     alignas(struct inotify_event) char buffer[4096];
     for (;;) {
         const ssize_t bytesRead = ::read(m_inotifyFd, buffer, sizeof(buffer));
@@ -265,7 +328,19 @@ void PhotoWatcher::onInotifyActivated()
                 if (!(event->mask & IN_IGNORED)) {
                     ::inotify_rm_watch(m_inotifyFd, event->wd);
                 }
-                m_wdToDir.remove(event->wd);
+                const QString removedDir = m_wdToDir.take(event->wd);
+                if (!removedDir.isEmpty()) {
+                    clearPendingForDirectory(removedDir);
+                    for (int i = m_dirs.size() - 1; i >= 0; --i) {
+                        if (QDir(m_dirs.at(i)).absolutePath() == removedDir) {
+                            m_dirs.removeAt(i);
+                            dirsPruned = true;
+                        }
+                    }
+                }
+                if (m_notifier && m_wdToDir.isEmpty()) {
+                    m_notifier->setEnabled(false);
+                }
             } else if ((event->mask & (IN_CLOSE_WRITE | IN_MOVED_TO))
                        && !(event->mask & IN_ISDIR)
                        && event->len > 0) {
@@ -282,6 +357,10 @@ void PhotoWatcher::onInotifyActivated()
             ptr += step;
         }
     }
+
+    if (dirsPruned) {
+        emit watchedDirectoriesChanged(m_dirs);
+    }
 }
 
 void PhotoWatcher::handleCandidateFile(const QString &filePath)
@@ -293,7 +372,7 @@ void PhotoWatcher::handleCandidateFile(const QString &filePath)
         return;
     }
 
-    if (!QImageReader::imageFormat(filePath).isEmpty()) {
+    if (!probeImageFormat(filePath).isEmpty()) {
         emit photoCaptured(filePath, detectMimeType(filePath));
         return;
     }
@@ -303,65 +382,127 @@ void PhotoWatcher::handleCandidateFile(const QString &filePath)
 
 void PhotoWatcher::scheduleRetry(const QString &filePath)
 {
+    if (!m_pending.contains(filePath) && m_pending.size() >= kMaxPendingFiles) {
+        // Evict the entry with the most attempts (or earliest due time) to keep retries bounded.
+        QString victimKey;
+        int maxAttempts = -1;
+        qint64 earliestDue = std::numeric_limits<qint64>::max();
+        for (auto it = m_pending.constBegin(); it != m_pending.constEnd(); ++it) {
+            if (it->attempts > maxAttempts
+                || (it->attempts == maxAttempts && it->nextCheckMs < earliestDue)) {
+                maxAttempts = it->attempts;
+                earliestDue = it->nextCheckMs;
+                victimKey = it.key();
+            }
+        }
+        if (!victimKey.isEmpty()) {
+            m_pending.remove(victimKey);
+        }
+    }
+
     PendingEntry entry;
     entry.attempts = 0;
-    entry.timer = new QTimer(this);
-    entry.timer->setSingleShot(true);
-    entry.timer->setTimerType(Qt::CoarseTimer);
-    connect(entry.timer, &QTimer::timeout, this, [this, filePath]() {
-        checkPendingFile(filePath);
-    });
+    entry.nextCheckMs = m_clock.elapsed() + kRetryDelaysMs[0];
     m_pending.insert(filePath, entry);
-    entry.timer->start(kRetryDelaysMs[0]);
+    rescheduleRetryTimer();
 }
 
-void PhotoWatcher::checkPendingFile(const QString &filePath)
+void PhotoWatcher::rescheduleRetryTimer()
 {
-    auto it = m_pending.find(filePath);
-    if (it == m_pending.end()) {
+    if (m_pending.isEmpty()) {
+        m_retryTimer.stop();
         return;
     }
 
-    const QFileInfo fi(filePath);
-    if (!fi.exists() || !fi.isReadable()) {
-        clearPending(filePath);
+    const qint64 now = m_clock.elapsed();
+    qint64 minNext = std::numeric_limits<qint64>::max();
+    for (auto it = m_pending.constBegin(); it != m_pending.constEnd(); ++it) {
+        if (it->nextCheckMs < minNext) {
+            minNext = it->nextCheckMs;
+        }
+    }
+
+    const int delayMs = static_cast<int>(qMax<qint64>(20, minNext - now));
+    m_retryTimer.start(delayMs);
+}
+
+void PhotoWatcher::onRetryTimeout()
+{
+    if (m_pending.isEmpty()) {
         return;
     }
 
-    if (!QImageReader::imageFormat(filePath).isEmpty()) {
-        clearPending(filePath);
+    const qint64 now = m_clock.elapsed();
+    QStringList duePaths;
+    for (auto it = m_pending.constBegin(); it != m_pending.constEnd(); ++it) {
+        if (it->nextCheckMs <= now + kRetryCoalesceWindowMs) {
+            duePaths.append(it.key());
+        }
+    }
+
+    QStringList capturedPaths;
+    for (const QString &filePath : duePaths) {
+        auto it = m_pending.find(filePath);
+        if (it == m_pending.end()) {
+            continue;
+        }
+
+        const QFileInfo fi(filePath);
+        if (!fi.exists() || !fi.isReadable()) {
+            m_pending.erase(it);
+            continue;
+        }
+
+        if (!probeImageFormat(filePath).isEmpty()) {
+            m_pending.erase(it);
+            capturedPaths.append(filePath);
+            continue;
+        }
+
+        it->attempts += 1;
+        if (it->attempts >= kMaxRetryAttempts) {
+            m_pending.erase(it);
+        } else {
+            it->nextCheckMs = now + kRetryDelaysMs[it->attempts];
+        }
+    }
+
+    rescheduleRetryTimer();
+
+    for (const QString &filePath : capturedPaths) {
         emit photoCaptured(filePath, detectMimeType(filePath));
-        return;
     }
-
-    it->attempts += 1;
-    if (it->attempts >= kMaxRetryAttempts) {
-        clearPending(filePath);
-        return;
-    }
-
-    it->timer->start(kRetryDelaysMs[it->attempts]);
 }
 
 void PhotoWatcher::clearPending(const QString &filePath)
 {
-    auto it = m_pending.find(filePath);
-    if (it != m_pending.end()) {
-        if (it->timer) {
-            it->timer->stop();
-            it->timer->deleteLater();
+    if (m_pending.remove(filePath) > 0) {
+        rescheduleRetryTimer();
+    }
+}
+
+void PhotoWatcher::clearPendingForDirectory(const QString &absDir)
+{
+    if (absDir.isEmpty() || m_pending.isEmpty()) {
+        return;
+    }
+    const QString prefix = absDir + QLatin1Char('/');
+    bool removed = false;
+    for (auto it = m_pending.begin(); it != m_pending.end();) {
+        if (it.key().startsWith(prefix)) {
+            it = m_pending.erase(it);
+            removed = true;
+        } else {
+            ++it;
         }
-        m_pending.erase(it);
+    }
+    if (removed) {
+        rescheduleRetryTimer();
     }
 }
 
 void PhotoWatcher::clearAllPending()
 {
-    for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
-        if (it->timer) {
-            it->timer->stop();
-            it->timer->deleteLater();
-        }
-    }
     m_pending.clear();
+    m_retryTimer.stop();
 }

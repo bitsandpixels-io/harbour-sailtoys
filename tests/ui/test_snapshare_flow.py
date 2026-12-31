@@ -420,6 +420,88 @@ PYEOF""")
         self._dbus_call("dismiss")
         self._stop_sailtoys()
 
+    def _drop_image_at(self, remote_path: str) -> str:
+        cmd = f"""python3 - <<'PYEOF'
+import os, struct, zlib
+os.makedirs(os.path.dirname({remote_path!r}), exist_ok=True)
+w, h = 240, 180
+raw = b''.join(b'\\x00' + b'\\x22\\x88\\xcc\\xff' * w for _ in range(h))
+def chunk(t, d):
+    return struct.pack('!I', len(d)) + t + d + struct.pack('!I', zlib.crc32(t + d) & 0xffffffff)
+png = (
+    b'\\x89PNG\\r\\n\\x1a\\n'
+    + chunk(b'IHDR', struct.pack('!IIBBBBB', w, h, 8, 6, 0, 0, 0))
+    + chunk(b'IDAT', zlib.compress(raw))
+    + chunk(b'IEND', b'')
+)
+with open({remote_path!r}, 'wb') as f:
+    f.write(png)
+print('OK')
+PYEOF"""
+        out = self._run_user(cmd).strip()
+        self.assertEqual(out, "OK")
+        return remote_path
+
+    def test_04_monitors_downloads_and_nested_user_dirs_and_rejects_inaccessible(self) -> None:
+        self._dbus_call("dismiss")
+        self._dbus_call("setMode", "string:overlay")
+
+        nested_dir = "/home/defaultuser/Documents/SnapShareWatchTest"
+        locked_dir = "/home/defaultuser/Documents/SnapShareLockedTest"
+        dl_photo = f"/home/defaultuser/Downloads/e2e_dl_{int(time.time())}.png"
+        nested_photo = f"{nested_dir}/e2e_nested_{int(time.time())}.png"
+
+        self._run_user(
+            f"mkdir -p {nested_dir!r} {locked_dir!r} /home/defaultuser/Downloads && "
+            f"chmod 000 {locked_dir!r}"
+        )
+        try:
+            self._run_user(
+                "gdbus call --session --dest org.bitsandpixels.snapshare "
+                "--object-path /org/bitsandpixels/snapshare "
+                "--method org.bitsandpixels.snapshare.setWatchedDirs "
+                f"\"['/home/defaultuser/Downloads', '{nested_dir}', '{locked_dir}', '/root']\""
+            )
+            status = self._wait_for(
+                lambda s: "/home/defaultuser/Downloads" in s.get("watchedDirs", [])
+                and nested_dir in s.get("watchedDirs", []),
+                timeout_s=5.0,
+            )
+            watched = status.get("watchedDirs", [])
+            self.assertIn("/home/defaultuser/Downloads", watched)
+            self.assertIn(nested_dir, watched)
+            self.assertNotIn(locked_dir, watched)
+            self.assertNotIn("/root", watched)
+
+            # Dropping an image into Downloads triggers SnapShare overlay.
+            self._drop_image_at(dl_photo)
+            st1 = self._wait_for(
+                lambda s: s.get("overlayVisible") is True
+                and dl_photo in s.get("stagedImages", []),
+                timeout_s=6.0,
+            )
+            self.assertEqual(st1["stagedCount"], 1)
+
+            # Dropping an image into a nested user folder also triggers SnapShare.
+            self._drop_image_at(nested_photo)
+            st2 = self._wait_for(
+                lambda s: nested_photo in s.get("stagedImages", []),
+                timeout_s=6.0,
+            )
+            self.assertEqual(st2["stagedCount"], 2)
+        finally:
+            self._dbus_call("dismiss")
+            self._run_user(
+                "gdbus call --session --dest org.bitsandpixels.snapshare "
+                "--object-path /org/bitsandpixels/snapshare "
+                "--method org.bitsandpixels.snapshare.setWatchedDirs "
+                "\"['/home/defaultuser/Pictures/Camera']\""
+            )
+            self._run_user(
+                f"chmod 700 {locked_dir!r} >/dev/null 2>&1 || true; "
+                f"rm -rf {locked_dir!r} {nested_dir!r} {dl_photo!r}"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -370,8 +370,45 @@ class SailToysUITest(unittest.TestCase):
         snap_status = json.loads(snap_status_raw)
         self.assertIn("/home/defaultuser/Pictures/Screenshots", snap_status.get("watchedDirs", []))
 
-        # Restore default watched folders (Camera only) and go back to SnapSharePage.
+        # Toggle Screenshots back off, then open "Add folder" from PullDownMenu to verify
+        # FolderPickerDialog opens at the user's home directory tree (showing Downloads, etc.).
         self.tap((self.layout.w * 0.50, screenshots_switch_y), wait=0.8)
+        self.ui.swipe(
+            self.layout.w * 0.50,
+            self.layout.h * 0.58,
+            self.layout.w * 0.50,
+            self.layout.h * 0.58 + self.layout.sm * 3.8,
+            duration_ms=850,
+            steps=38,
+        )
+        time.sleep(0.8)
+        # 2nd item in SnapShareConfigurePage PullDownMenu is "Add folder" (below "Reset to default").
+        self.tap((self.layout.w * 0.50, self.layout.sm * 2.55), wait=1.2)
+        self.shot("05b_folder_picker_home")
+
+        # Pick "Downloads" (3rd row in FolderPickerDialog: Desktop, Documents, Downloads),
+        # then accept the dialog via right-to-left swipe to add /home/defaultuser/Downloads.
+        self.tap((self.layout.w * 0.50, self.layout.h * 0.24), wait=1.0)
+        self.ui.swipe(
+            self.layout.w * 0.85,
+            self.layout.h * 0.50,
+            self.layout.w * 0.15,
+            self.layout.h * 0.50,
+            duration_ms=280,
+        )
+        time.sleep(1.2)
+        snap_status_raw = self.ui.run_remote(
+            'DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/dbus/user_bus_socket" '
+            'dbus-send --session --print-reply=literal --dest=org.bitsandpixels.snapshare '
+            '/org/bitsandpixels/snapshare org.bitsandpixels.snapshare.statusJson'
+        ).strip()
+        snap_status = json.loads(snap_status_raw)
+        self.assertIn("/home/defaultuser/Downloads", snap_status.get("watchedDirs", []))
+
+        # Toggle Downloads quick switch (3rd TextSwitch) to restore default watched folders (Camera only),
+        # then go back to SnapSharePage.
+        downloads_switch_y = self.layout.h * 0.32
+        self.tap((self.layout.w * 0.50, downloads_switch_y), wait=0.8)
         self.ui.swipe(
             self.layout.w * 0.20,
             self.layout.h * 0.14,

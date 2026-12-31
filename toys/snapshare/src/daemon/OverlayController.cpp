@@ -40,7 +40,7 @@ QStringList normalizeWatchedDirs(const QStringList &rawDirs)
 {
     QStringList normalized;
     for (const QString &raw : rawDirs) {
-        const QString clean = QDir::cleanPath(raw.trimmed());
+        const QString clean = PhotoWatcher::normalizeDirectoryPath(raw);
         if (!clean.isEmpty() && !normalized.contains(clean)) {
             normalized.append(clean);
         }
@@ -169,22 +169,29 @@ OverlayController::OverlayController(PhotoWatcher *watcher, QObject *parent)
                 this, [this](const QString &path, const QString &) {
                     showPhoto(path);
                 });
+        connect(m_watcher, &PhotoWatcher::watchedDirectoriesChanged,
+                this, &OverlayController::onWatcherDirectoriesChanged);
     }
 }
 
 OverlayController::~OverlayController()
 {
     m_releaseViewTimer.stop();
-    delete m_view;
-    m_view = nullptr;
+    disconnectNotificationListener();
+    if (m_view) {
+        m_view->close();
+        m_view->releaseResources();
+        delete m_view;
+        m_view = nullptr;
+    }
+    m_stagedImages.clear();
+    updateMceSubscription();
 }
 
 bool OverlayController::init()
 {
     loadSettings();
     updateWatchedDirectories();
-    setupMceMonitoring();
-    setupNotificationListener();
     return true;
 }
 
@@ -205,6 +212,19 @@ int OverlayController::buttonY() const { return m_buttonPos.y(); }
 
 QVariantList OverlayController::stagedImages() const
 {
+    return m_cachedStagedImages;
+}
+
+QString OverlayController::stagedFilePath(int index) const
+{
+    if (index < 0 || index >= m_stagedImages.size()) {
+        return QString();
+    }
+    return m_stagedImages.at(index).filePath;
+}
+
+void OverlayController::rebuildStagedImagesCache()
+{
     QVariantList out;
     out.reserve(m_stagedImages.size());
     for (const StagedImage &img : m_stagedImages) {
@@ -214,7 +234,7 @@ QVariantList OverlayController::stagedImages() const
         m.insert(QStringLiteral("mimeType"), img.mimeType);
         out.append(m);
     }
-    return out;
+    m_cachedStagedImages = out;
 }
 
 bool OverlayController::receiveShareConfiguration(const QVariantMap &configuration)
@@ -263,6 +283,8 @@ bool OverlayController::receiveShareConfiguration(const QVariantMap &configurati
         return false;
     }
 
+    m_shareProxyActive = true;
+    updateMceSubscription();
     if (!m_displayOff) {
         presentOverlay();
     }
@@ -392,22 +414,28 @@ void OverlayController::dismissImage(const QString &filePath)
     if (removed == 0) {
         return;
     }
+    rebuildStagedImagesCache();
     emit stagedImagesChanged();
     if (m_stagedImages.isEmpty()) {
+        m_shareProxyActive = false;
         hideAndScheduleRelease();
     }
+    updateMceSubscription();
 }
 
 void OverlayController::dismissAll()
 {
+    m_shareProxyActive = false;
     if (!m_stagedImages.isEmpty()) {
         m_stagedImages.clear();
+        rebuildStagedImagesCache();
         emit stagedImagesChanged();
     }
     if (m_view && m_view->rootObject()) {
         QMetaObject::invokeMethod(m_view->rootObject(), "resetUiState");
     }
     hideAndScheduleRelease();
+    updateMceSubscription();
 }
 
 void OverlayController::setMode(const QString &mode)
@@ -424,22 +452,31 @@ void OverlayController::setMode(const QString &mode)
     m_mode = normalized;
     saveSettings();
     emit modeChanged(m_mode);
-    if (m_mode == QLatin1String(SnapShare::MODE_NOTIFICATION)) {
+    if (m_mode == QLatin1String(SnapShare::MODE_OVERLAY)) {
+        m_lastNotificationId = 0;
+        disconnectNotificationListener();
+    }
+    if (m_mode == QLatin1String(SnapShare::MODE_NOTIFICATION) && !m_shareProxyActive) {
+        m_pendingPresentOnDisplayCheck = false;
         hideAndScheduleRelease();
     } else if (!m_stagedImages.isEmpty() && !m_displayOff) {
         presentOverlay();
     }
+    updateMceSubscription();
 }
 
 void OverlayController::setWatchedDirs(const QStringList &dirs)
 {
-    const QStringList next = normalizeWatchedDirs(dirs);
-    if (m_watchedDirs == next) {
+    const QStringList requested = normalizeWatchedDirs(dirs);
+    if (m_watcher) {
+        m_watcher->setWatchedDirectories(requested);
+    }
+    const QStringList effective = m_watcher ? m_watcher->watchedDirectories() : requested;
+    if (m_watchedDirs == effective) {
         return;
     }
-    m_watchedDirs = next;
+    m_watchedDirs = effective;
     saveSettings();
-    updateWatchedDirectories();
     emit watchedDirsChanged(m_watchedDirs);
 }
 
@@ -457,6 +494,9 @@ void OverlayController::triggerShare()
             Q_ARG(QVariant, m_lastPhotoPath),
             Q_ARG(QVariant, m_lastMimeType)
         );
+    }
+    if (!m_overlayVisible && m_view) {
+        m_releaseViewTimer.start();
     }
 }
 
@@ -498,7 +538,8 @@ void OverlayController::onDisplayStatusChanged(const QString &status)
     }
 
     if (!m_stagedImages.isEmpty()
-        && (m_mode == QLatin1String(SnapShare::MODE_OVERLAY)
+        && (m_shareProxyActive
+            || m_mode == QLatin1String(SnapShare::MODE_OVERLAY)
             || m_mode == QLatin1String(SnapShare::MODE_BOTH))) {
         presentOverlay();
     }
@@ -510,8 +551,27 @@ void OverlayController::onNotificationActionInvoked(uint id, const QString &acti
         && id == m_lastNotificationId
         && actionKey == QLatin1String("default")) {
         m_lastNotificationId = 0;
+        disconnectNotificationListener();
         triggerShare();
     }
+}
+
+void OverlayController::onNotificationClosed(uint id, uint)
+{
+    if (m_lastNotificationId != 0 && id == m_lastNotificationId) {
+        m_lastNotificationId = 0;
+        disconnectNotificationListener();
+    }
+}
+
+void OverlayController::onWatcherDirectoriesChanged(const QStringList &dirs)
+{
+    if (m_watchedDirs == dirs) {
+        return;
+    }
+    m_watchedDirs = dirs;
+    saveSettings();
+    emit watchedDirsChanged(m_watchedDirs);
 }
 
 void OverlayController::releaseView()
@@ -522,8 +582,11 @@ void OverlayController::releaseView()
     if (QQmlEngine *engine = m_view->engine()) {
         engine->clearComponentCache();
     }
+    m_view->close();
+    m_view->releaseResources();
     m_view->deleteLater();
     m_view = nullptr;
+    updateMceSubscription();
 }
 
 void OverlayController::loadSettings()
@@ -556,40 +619,84 @@ void OverlayController::updateWatchedDirectories()
         return;
     }
     m_watcher->setWatchedDirectories(m_watchedDirs);
+    const QStringList effective = m_watcher->watchedDirectories();
+    if (m_watchedDirs != effective) {
+        m_watchedDirs = effective;
+        saveSettings();
+        emit watchedDirsChanged(m_watchedDirs);
+    }
 }
 
-void OverlayController::setupMceMonitoring()
+void OverlayController::updateMceSubscription()
 {
+    const bool overlayEligible = !m_stagedImages.isEmpty()
+        && (m_shareProxyActive
+            || m_mode == QLatin1String(SnapShare::MODE_OVERLAY)
+            || m_mode == QLatin1String(SnapShare::MODE_BOTH));
+    const bool needMce = overlayEligible || (m_view != nullptr);
+    if (needMce == m_mceSubscribed) {
+        return;
+    }
+
     QDBusConnection sysBus = QDBusConnection::systemBus();
-    sysBus.connect(
-        QStringLiteral("com.nokia.mce"),
-        QStringLiteral("/com/nokia/mce/signal"),
-        QStringLiteral("com.nokia.mce.signal"),
-        QStringLiteral("display_status_ind"),
-        this,
-        SLOT(onDisplayStatusChanged(QString))
-    );
+    if (needMce) {
+        m_mceSubscribed = true;
+        m_mceQueryInFlight = true;
+        sysBus.connect(
+            QStringLiteral("com.nokia.mce"),
+            QStringLiteral("/com/nokia/mce/signal"),
+            QStringLiteral("com.nokia.mce.signal"),
+            QStringLiteral("display_status_ind"),
+            this,
+            SLOT(onDisplayStatusChanged(QString))
+        );
 
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("com.nokia.mce"),
-        QStringLiteral("/com/nokia/mce/request"),
-        QStringLiteral("com.nokia.mce.request"),
-        QStringLiteral("get_display_status")
-    );
-    QDBusPendingCall pending = sysBus.asyncCall(msg);
-    auto *watcher = new QDBusPendingCallWatcher(pending, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
-        QDBusPendingReply<QString> reply = *w;
-        if (reply.isValid()) {
-            onDisplayStatusChanged(reply.value());
-        }
-        w->deleteLater();
-    });
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("com.nokia.mce"),
+            QStringLiteral("/com/nokia/mce/request"),
+            QStringLiteral("com.nokia.mce.request"),
+            QStringLiteral("get_display_status")
+        );
+        QDBusPendingCall pending = sysBus.asyncCall(msg);
+        auto *watcher = new QDBusPendingCallWatcher(pending, this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+            QDBusPendingReply<QString> reply = *w;
+            m_mceQueryInFlight = false;
+            const bool pendingPresent = m_pendingPresentOnDisplayCheck;
+            m_pendingPresentOnDisplayCheck = false;
+            if (m_mceSubscribed) {
+                if (reply.isValid()) {
+                    onDisplayStatusChanged(reply.value());
+                }
+                if (pendingPresent && !m_displayOff && !m_stagedImages.isEmpty()) {
+                    presentOverlay();
+                }
+            }
+            w->deleteLater();
+        });
+    } else {
+        m_mceSubscribed = false;
+        m_mceQueryInFlight = false;
+        m_pendingPresentOnDisplayCheck = false;
+        m_displayOff = false;
+        sysBus.disconnect(
+            QStringLiteral("com.nokia.mce"),
+            QStringLiteral("/com/nokia/mce/signal"),
+            QStringLiteral("com.nokia.mce.signal"),
+            QStringLiteral("display_status_ind"),
+            this,
+            SLOT(onDisplayStatusChanged(QString))
+        );
+    }
 }
 
-void OverlayController::setupNotificationListener()
+void OverlayController::connectNotificationListener()
 {
-    QDBusConnection::sessionBus().connect(
+    if (m_notifListenerConnected) {
+        return;
+    }
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    bus.connect(
         QStringLiteral("org.freedesktop.Notifications"),
         QStringLiteral("/org/freedesktop/Notifications"),
         QStringLiteral("org.freedesktop.Notifications"),
@@ -597,6 +704,40 @@ void OverlayController::setupNotificationListener()
         this,
         SLOT(onNotificationActionInvoked(uint,QString))
     );
+    bus.connect(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("NotificationClosed"),
+        this,
+        SLOT(onNotificationClosed(uint,uint))
+    );
+    m_notifListenerConnected = true;
+}
+
+void OverlayController::disconnectNotificationListener()
+{
+    if (!m_notifListenerConnected) {
+        return;
+    }
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    bus.disconnect(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("ActionInvoked"),
+        this,
+        SLOT(onNotificationActionInvoked(uint,QString))
+    );
+    bus.disconnect(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("NotificationClosed"),
+        this,
+        SLOT(onNotificationClosed(uint,uint))
+    );
+    m_notifListenerConnected = false;
 }
 
 void OverlayController::publishNotification(const QString &filePath, const QString &fileName)
@@ -614,7 +755,7 @@ void OverlayController::publishNotification(const QString &filePath, const QStri
         QStringLiteral("Notify")
     );
     msg << QStringLiteral("SnapShare")
-        << static_cast<quint32>(0)
+        << static_cast<quint32>(m_lastNotificationId)
         << filePath
         << QStringLiteral("Photo ready to share")
         << fileName
@@ -626,8 +767,10 @@ void OverlayController::publishNotification(const QString &filePath, const QStri
     auto *watcher = new QDBusPendingCallWatcher(pending, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
         QDBusPendingReply<uint> reply = *w;
-        if (reply.isValid()) {
+        if (reply.isValid() && reply.value() != 0
+            && m_mode != QLatin1String(SnapShare::MODE_OVERLAY)) {
             m_lastNotificationId = reply.value();
+            connectNotificationListener();
         }
         w->deleteLater();
     });
@@ -662,8 +805,10 @@ bool OverlayController::stageImageFile(const QString &filePath, const QString &h
         if (m_stagedImages.at(i).filePath == absPath) {
             if (i != 0) {
                 m_stagedImages.move(i, 0);
+                rebuildStagedImagesCache();
                 emit stagedImagesChanged();
             }
+            updateMceSubscription();
             return true;
         }
     }
@@ -676,13 +821,20 @@ bool OverlayController::stageImageFile(const QString &filePath, const QString &h
     while (m_stagedImages.size() > kMaxStagedImages) {
         m_stagedImages.removeLast();
     }
+    rebuildStagedImagesCache();
     emit stagedImagesChanged();
+    updateMceSubscription();
     return true;
 }
 
 void OverlayController::presentOverlay()
 {
     if (m_stagedImages.isEmpty() || m_displayOff) {
+        return;
+    }
+    updateMceSubscription();
+    if (m_mceQueryInFlight && !m_view) {
+        m_pendingPresentOnDisplayCheck = true;
         return;
     }
     m_releaseViewTimer.stop();
@@ -709,6 +861,7 @@ void OverlayController::presentOverlay()
 
 void OverlayController::hideAndScheduleRelease()
 {
+    m_pendingPresentOnDisplayCheck = false;
     if (m_overlayVisible) {
         m_overlayVisible = false;
         emit overlayVisibleChanged(false);
@@ -750,6 +903,7 @@ void OverlayController::ensureViewCreated()
 
     m_view->create();
     applyWindowCategory();
+    updateMceSubscription();
 }
 
 void OverlayController::applyWindowCategory()

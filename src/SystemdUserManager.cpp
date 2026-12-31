@@ -176,13 +176,24 @@ SystemdUserManager::SystemdUserManager(QObject *parent)
     m_refreshCoalesceTimer->setSingleShot(true);
     m_refreshCoalesceTimer->setTimerType(Qt::CoarseTimer);
     m_refreshCoalesceTimer->setInterval(200);
-    connect(m_refreshCoalesceTimer, &QTimer::timeout,
-            this, &SystemdUserManager::refresh);
+    connect(m_refreshCoalesceTimer, &QTimer::timeout, this, [this]() {
+        refreshInternal(m_metadataDirty || m_unitFilesDirty || !m_unitFilesLoaded);
+    });
 
     subscribeToSystemd();
 }
 
-SystemdUserManager::~SystemdUserManager() = default;
+SystemdUserManager::~SystemdUserManager()
+{
+    for (auto it = m_pendingJobs.begin(); it != m_pendingJobs.end(); ++it) {
+        if (it->fallbackTimer) {
+            it->fallbackTimer->stop();
+            it->fallbackTimer->deleteLater();
+        }
+    }
+    m_pendingJobs.clear();
+    unsubscribeFromSystemd();
+}
 
 void SystemdUserManager::registerDBusMetaTypes()
 {
@@ -201,6 +212,9 @@ void SystemdUserManager::registerDBusMetaTypes()
 
 void SystemdUserManager::subscribeToSystemd()
 {
+    if (m_systemdSubscribed) {
+        return;
+    }
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
         return;
@@ -236,10 +250,72 @@ void SystemdUserManager::subscribeToSystemd()
         kSystemdManagerPath,
         kSystemdManagerInterface,
         QStringLiteral("Subscribe"));
-    QDBusPendingCall call = bus.asyncCall(msg);
-    auto *watcher = new QDBusPendingCallWatcher(call, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished,
-            watcher, &QObject::deleteLater);
+    bus.call(msg, QDBus::NoBlock);
+    m_systemdSubscribed = true;
+}
+
+void SystemdUserManager::unsubscribeFromSystemd()
+{
+    if (!m_systemdSubscribed) {
+        return;
+    }
+    m_systemdSubscribed = false;
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+
+    bus.disconnect(kSystemdService,
+                   kSystemdManagerPath,
+                   kSystemdManagerInterface,
+                   QStringLiteral("UnitNew"),
+                   this,
+                   SLOT(onUnitNew(QString,QDBusObjectPath)));
+    bus.disconnect(kSystemdService,
+                   kSystemdManagerPath,
+                   kSystemdManagerInterface,
+                   QStringLiteral("UnitRemoved"),
+                   this,
+                   SLOT(onUnitRemoved(QString,QDBusObjectPath)));
+    bus.disconnect(kSystemdService,
+                   kSystemdManagerPath,
+                   kSystemdManagerInterface,
+                   QStringLiteral("JobRemoved"),
+                   this,
+                   SLOT(onJobRemoved(uint,QDBusObjectPath,QString,QString)));
+    bus.disconnect(kSystemdService,
+                   kSystemdManagerPath,
+                   kSystemdManagerInterface,
+                   QStringLiteral("UnitFilesChanged"),
+                   this,
+                   SLOT(onUnitFilesChanged()));
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        kSystemdService,
+        kSystemdManagerPath,
+        kSystemdManagerInterface,
+        QStringLiteral("Unsubscribe"));
+    bus.call(msg, QDBus::NoBlock);
+}
+
+void SystemdUserManager::maybeUnsubscribeWhenIdle()
+{
+    if (!m_appActive && m_pendingJobs.isEmpty() && m_inFlightControlCalls == 0) {
+        unsubscribeFromSystemd();
+    }
+}
+
+bool SystemdUserManager::shouldIgnoreRuntimeSignal(const QString &unitName) const
+{
+    if (m_metadataDirty || !m_iconsScanned) {
+        return false;
+    }
+    const auto it = m_metaCache.constFind(unitName);
+    if (it != m_metaCache.constEnd()) {
+        return !it->isToy;
+    }
+    return !isToyUnit(unitName);
 }
 
 ServiceModel *SystemdUserManager::serviceModel() const
@@ -278,11 +354,13 @@ void SystemdUserManager::setAppActive(bool active)
     if (!m_appActive) {
         if (m_refreshCoalesceTimer->isActive()) {
             m_refreshCoalesceTimer->stop();
-            m_pendingRefresh = true;
         }
+        m_pendingRefresh = true;
+        maybeUnsubscribeWhenIdle();
         return;
     }
 
+    subscribeToSystemd();
     if (m_pendingRefresh) {
         m_pendingRefresh = false;
         refresh();
@@ -340,11 +418,8 @@ void SystemdUserManager::onUnitNew(const QString &unitName, const QDBusObjectPat
     if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
         return;
     }
-    if (!m_metadataDirty) {
-        const auto it = m_metaCache.constFind(unitName);
-        if (it != m_metaCache.constEnd() && !it->isToy) {
-            return;
-        }
+    if (shouldIgnoreRuntimeSignal(unitName)) {
+        return;
     }
     scheduleRefresh();
 }
@@ -354,11 +429,8 @@ void SystemdUserManager::onUnitRemoved(const QString &unitName, const QDBusObjec
     if (!unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
         return;
     }
-    if (!m_metadataDirty) {
-        const auto it = m_metaCache.constFind(unitName);
-        if (it != m_metaCache.constEnd() && !it->isToy) {
-            return;
-        }
+    if (shouldIgnoreRuntimeSignal(unitName)) {
+        return;
     }
     scheduleRefresh();
 }
@@ -372,11 +444,16 @@ void SystemdUserManager::onJobRemoved(uint,
     bool wasPending = false;
     if (!path.isEmpty() && m_pendingJobs.contains(path)) {
         const PendingJob job = m_pendingJobs.take(path);
+        if (job.fallbackTimer) {
+            job.fallbackTimer->stop();
+            job.fallbackTimer->deleteLater();
+        }
         wasPending = true;
         completeServiceAction(job.unitName,
                               job.action,
                               result == QLatin1String("done"),
                               result);
+        maybeUnsubscribeWhenIdle();
     } else if (!path.isEmpty()) {
         if (m_recentCompletedJobs.size() >= 32) {
             m_recentCompletedJobs.clear();
@@ -385,11 +462,8 @@ void SystemdUserManager::onJobRemoved(uint,
     }
 
     if (!wasPending && unitName.endsWith(QLatin1String(".service"), Qt::CaseInsensitive)) {
-        if (!m_metadataDirty) {
-            const auto it = m_metaCache.constFind(unitName);
-            if (it != m_metaCache.constEnd() && !it->isToy) {
-                return;
-            }
+        if (shouldIgnoreRuntimeSignal(unitName)) {
+            return;
         }
         scheduleRefresh();
     }
@@ -398,6 +472,7 @@ void SystemdUserManager::onJobRemoved(uint,
 void SystemdUserManager::onUnitFilesChanged()
 {
     m_metadataDirty = true;
+    m_unitFilesDirty = true;
     scheduleRefresh();
 }
 
@@ -861,6 +936,102 @@ QStringList SystemdUserManager::scanInstalledAppIcons(const QString &iconDir)
     return dir.entryList(QStringList() << QStringLiteral("*.png"), QDir::Files | QDir::Readable);
 }
 
+QHash<QString, QString> SystemdUserManager::buildIconMap(const QStringList &installedIcons)
+{
+    QHash<QString, QString> map;
+    map.reserve(installedIcons.size());
+    for (const QString &entry : installedIcons) {
+        const QString fileName = QFileInfo(entry).fileName();
+        const QString base = normalizedIconBase(fileName);
+        if (!base.isEmpty()) {
+            map.insert(base.toLower(), fileName);
+        }
+    }
+    return map;
+}
+
+QHash<QString, QString> SystemdUserManager::scanToyPages(const QStringList &toyDirs)
+{
+    QHash<QString, QString> index;
+    // Iterate in reverse so higher-priority earlier dirs overwrite later dirs.
+    for (int i = toyDirs.size() - 1; i >= 0; --i) {
+        const QDir dir(toyDirs.at(i));
+        if (!dir.exists()) {
+            continue;
+        }
+        const QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
+        for (const QFileInfo &fi : entries) {
+            if (fi.isFile() && fi.fileName().endsWith(QLatin1String(".qml"), Qt::CaseInsensitive)) {
+                QString stem = fi.fileName();
+                stem.chop(4);
+                index.insert(stem.toLower(), QUrl::fromLocalFile(fi.absoluteFilePath()).toString());
+            } else if (fi.isDir()) {
+                const QDir subDir(fi.absoluteFilePath());
+                const QString mainQml = subDir.filePath(QStringLiteral("MainPage.qml"));
+                const QString pageQml = subDir.filePath(QStringLiteral("Page.qml"));
+                if (QFileInfo::exists(mainQml)) {
+                    index.insert(fi.fileName().toLower(), QUrl::fromLocalFile(mainQml).toString());
+                } else if (QFileInfo::exists(pageQml)) {
+                    index.insert(fi.fileName().toLower(), QUrl::fromLocalFile(pageQml).toString());
+                }
+            }
+        }
+    }
+    return index;
+}
+
+QString SystemdUserManager::resolveUnitIconFast(const QString &unitName,
+                                                bool isToy,
+                                                const QHash<QString, QString> &iconMap,
+                                                const QString &iconDir)
+{
+    if (!isToy) {
+        return QStringLiteral("image://theme/icon-m-service-devices");
+    }
+    if (!iconMap.isEmpty()) {
+        const QStringList candidates = iconCandidatesForUnit(unitName);
+        for (const QString &cand : candidates) {
+            const auto it = iconMap.constFind(cand.toLower());
+            if (it != iconMap.constEnd()) {
+                QString fileName = it.value();
+                if (!fileName.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) {
+                    fileName += QLatin1String(".png");
+                }
+                return QUrl::fromLocalFile(QDir(iconDir).filePath(fileName)).toString();
+            }
+        }
+    }
+    return QStringLiteral("image://theme/icon-m-developer-mode");
+}
+
+QString SystemdUserManager::resolveToyPageFast(const QString &unitName,
+                                               const QString &unitFileContent,
+                                               const QHash<QString, QString> &toyPageIndex,
+                                               const QStringList &toyDirs)
+{
+    if (!unitFileContent.isEmpty()
+        && unitFileContent.contains(QLatin1String("X-SailToys-Page="))) {
+        const QString explicitPage = resolveToyPage(unitName, unitFileContent, toyDirs);
+        if (!explicitPage.isEmpty()) {
+            return explicitPage;
+        }
+    }
+    if (toyPageIndex.isEmpty()) {
+        return QString();
+    }
+    const QStringList candidates = iconCandidatesForUnit(unitName);
+    for (const QString &cand : candidates) {
+        if (cand == QLatin1String("harbour-sailtoys")) {
+            continue;
+        }
+        const auto it = toyPageIndex.constFind(cand.toLower());
+        if (it != toyPageIndex.constEnd()) {
+            return it.value();
+        }
+    }
+    return QString();
+}
+
 QString SystemdUserManager::findUnitFilePath(const QString &unitName)
 {
     const QString configHome = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
@@ -907,25 +1078,42 @@ QString SystemdUserManager::extractDescriptionFromUnitFile(const QString &conten
 
 void SystemdUserManager::refresh()
 {
-    m_pendingRefresh = false;
+    m_unitFilesDirty = true;
+    refreshInternal(true);
+}
+
+void SystemdUserManager::refreshInternal(bool includeUnitFiles)
+{
+    if (m_appActive) {
+        m_pendingRefresh = false;
+    }
     if (m_refreshCoalesceTimer->isActive()) {
         m_refreshCoalesceTimer->stop();
     }
 
+    const bool queryFiles = includeUnitFiles || m_unitFilesDirty || m_metadataDirty || !m_unitFilesLoaded;
+
     if (m_refreshInProgress) {
         m_refreshQueued = true;
+        m_refreshQueuedIncludeFiles = m_refreshQueuedIncludeFiles || queryFiles;
         return;
     }
 
     m_refreshInProgress = true;
     m_refreshQueued = false;
-    m_refreshPendingCalls = 2;
+    m_refreshQueuedIncludeFiles = false;
+    m_refreshPendingCalls = queryFiles ? 2 : 1;
     m_refreshUnitsOk = false;
-    m_refreshFilesOk = false;
+    m_refreshFilesOk = !queryFiles;
     m_refreshError.clear();
     m_pendingUnits.clear();
-    m_pendingUnitFiles.clear();
-    m_pendingFragmentPaths.clear();
+    if (queryFiles) {
+        m_pendingUnitFiles.clear();
+        m_pendingFragmentPaths.clear();
+    } else {
+        m_pendingUnitFiles = m_cachedUnitFiles;
+        m_pendingFragmentPaths = m_cachedFragmentPaths;
+    }
 
     setBusy(true);
     setLastError(QString());
@@ -955,30 +1143,36 @@ void SystemdUserManager::refresh()
         }
     });
 
-    QDBusMessage listFilesMsg = QDBusMessage::createMethodCall(
-        kSystemdService,
-        kSystemdManagerPath,
-        kSystemdManagerInterface,
-        QStringLiteral("ListUnitFiles"));
-    auto *filesWatcher = new QDBusPendingCallWatcher(bus.asyncCall(listFilesMsg), this);
-    connect(filesWatcher, &QDBusPendingCallWatcher::finished,
-            this, [this, filesWatcher]() {
-        const QDBusPendingReply<QList<SystemdUnitFileInfo>> reply = *filesWatcher;
-        filesWatcher->deleteLater();
+    if (queryFiles) {
+        QDBusMessage listFilesMsg = QDBusMessage::createMethodCall(
+            kSystemdService,
+            kSystemdManagerPath,
+            kSystemdManagerInterface,
+            QStringLiteral("ListUnitFiles"));
+        auto *filesWatcher = new QDBusPendingCallWatcher(bus.asyncCall(listFilesMsg), this);
+        connect(filesWatcher, &QDBusPendingCallWatcher::finished,
+                this, [this, filesWatcher]() {
+            const QDBusPendingReply<QList<SystemdUnitFileInfo>> reply = *filesWatcher;
+            filesWatcher->deleteLater();
 
-        if (reply.isError()) {
-            if (m_refreshError.isEmpty()) {
-                m_refreshError = reply.error().message();
+            if (reply.isError()) {
+                if (m_refreshError.isEmpty()) {
+                    m_refreshError = reply.error().message();
+                }
+            } else {
+                m_refreshFilesOk = true;
+                m_pendingUnitFiles = unitFilesFromDBus(reply.value(), &m_pendingFragmentPaths);
+                m_cachedUnitFiles = m_pendingUnitFiles;
+                m_cachedFragmentPaths = m_pendingFragmentPaths;
+                m_unitFilesLoaded = true;
+                m_unitFilesDirty = false;
             }
-        } else {
-            m_refreshFilesOk = true;
-            m_pendingUnitFiles = unitFilesFromDBus(reply.value(), &m_pendingFragmentPaths);
-        }
 
-        if (--m_refreshPendingCalls == 0) {
-            finishRefresh();
-        }
-    });
+            if (--m_refreshPendingCalls == 0) {
+                finishRefresh();
+            }
+        });
+    }
 }
 
 void SystemdUserManager::finishRefresh()
@@ -993,9 +1187,14 @@ void SystemdUserManager::finishRefresh()
 
     QVector<ServiceUnit> merged = mergeUnits(m_pendingUnits, m_pendingUnitFiles);
 
+    const QStringList toyDirs = defaultToyDirs();
+    QHash<QString, UnitMetaCache> prevMetaCache;
     if (m_metadataDirty || !m_iconsScanned) {
         m_cachedInstalledIcons = scanInstalledAppIcons(kIconDir);
+        m_iconByLowerBase = buildIconMap(m_cachedInstalledIcons);
+        m_toyPageIndex = scanToyPages(toyDirs);
         m_iconsScanned = true;
+        prevMetaCache = m_metaCache;
         m_metaCache.clear();
         m_metadataDirty = false;
     }
@@ -1017,17 +1216,47 @@ void SystemdUserManager::finishRefresh()
         if (path.isEmpty()) {
             path = findUnitFilePath(unit.unitName);
         }
+        const qint64 mtimeMs = path.isEmpty()
+            ? -1
+            : QFileInfo(path).lastModified().toMSecsSinceEpoch();
+
+        const auto prevIt = prevMetaCache.constFind(unit.unitName);
+        if (prevIt != prevMetaCache.constEnd()
+            && prevIt->fragmentPath == path
+            && prevIt->mtimeMs == mtimeMs) {
+            UnitMetaCache reused = *prevIt;
+            if (reused.uiPage.isEmpty() && !m_toyPageIndex.isEmpty()) {
+                reused.uiPage = resolveToyPageFast(unit.unitName, QString(), m_toyPageIndex, toyDirs);
+                if (!reused.uiPage.isEmpty()) {
+                    reused.isToy = true;
+                }
+            }
+            if (reused.isToy) {
+                reused.iconSource = resolveUnitIconFast(unit.unitName, true, m_iconByLowerBase, kIconDir);
+            }
+            unit.fragmentPath = reused.fragmentPath;
+            unit.isToy = reused.isToy;
+            unit.iconSource = reused.iconSource;
+            unit.uiPage = reused.uiPage;
+            if (unit.description.isEmpty()) {
+                unit.description = reused.description;
+            }
+            m_metaCache.insert(unit.unitName, reused);
+            continue;
+        }
+
         unit.fragmentPath = path;
         const QString content = readUnitFileText(path);
         if (unit.description.isEmpty() && !content.isEmpty()) {
             unit.description = extractDescriptionFromUnitFile(content);
         }
-        unit.uiPage = resolveToyPage(unit.unitName, content);
+        unit.uiPage = resolveToyPageFast(unit.unitName, content, m_toyPageIndex, toyDirs);
         unit.isToy = isToyUnit(unit.unitName, content, m_cachedInstalledIcons) || !unit.uiPage.isEmpty();
-        unit.iconSource = resolveUnitIcon(unit.unitName, unit.isToy, m_cachedInstalledIcons, kIconDir);
+        unit.iconSource = resolveUnitIconFast(unit.unitName, unit.isToy, m_iconByLowerBase, kIconDir);
 
         UnitMetaCache entry;
         entry.fragmentPath = unit.fragmentPath;
+        entry.mtimeMs = mtimeMs;
         entry.isToy = unit.isToy;
         entry.iconSource = unit.iconSource;
         entry.uiPage = unit.uiPage;
@@ -1042,15 +1271,18 @@ void SystemdUserManager::finishRefresh()
     emit refreshCompleted();
 
     if (m_refreshQueued) {
+        const bool includeFiles = m_refreshQueuedIncludeFiles;
         m_refreshQueued = false;
-        refresh();
+        m_refreshQueuedIncludeFiles = false;
+        refreshInternal(includeFiles);
     }
 }
 
 void SystemdUserManager::completeServiceAction(const QString &unitName,
                                                const QString &action,
                                                bool success,
-                                               const QString &detail)
+                                               const QString &detail,
+                                               bool unitFilesChanged)
 {
     QString msg;
     if (success) {
@@ -1067,7 +1299,14 @@ void SystemdUserManager::completeServiceAction(const QString &unitName,
     setStatusMessage(msg);
     setBusy(false);
 
-    refresh();
+    if (unitFilesChanged) {
+        m_unitFilesDirty = true;
+    }
+    if (m_appActive) {
+        refreshInternal(unitFilesChanged);
+    } else {
+        m_pendingRefresh = true;
+    }
     emit serviceActionCompleted(unitName, action, success, msg);
 }
 
@@ -1089,12 +1328,14 @@ void SystemdUserManager::runUnitControlAction(const QString &unitName,
         dbusMethod);
     msg << unitName << QStringLiteral("replace");
 
+    ++m_inFlightControlCalls;
     auto *watcher = new QDBusPendingCallWatcher(
         QDBusConnection::sessionBus().asyncCall(msg), this);
     connect(watcher, &QDBusPendingCallWatcher::finished,
             this, [this, watcher, unitName, action]() {
         const QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         watcher->deleteLater();
+        m_inFlightControlCalls = qMax(0, m_inFlightControlCalls - 1);
 
         if (reply.isError()) {
             const QString errMsg = reply.error().message().trimmed().isEmpty()
@@ -1103,14 +1344,20 @@ void SystemdUserManager::runUnitControlAction(const QString &unitName,
             setLastError(errMsg);
             setStatusMessage(errMsg);
             setBusy(false);
-            refresh();
+            if (m_appActive) {
+                refreshInternal(false);
+            } else {
+                m_pendingRefresh = true;
+            }
             emit serviceActionCompleted(unitName, action, false, errMsg);
+            maybeUnsubscribeWhenIdle();
             return;
         }
 
         const QString jobPath = reply.value().path();
         if (jobPath.isEmpty() || jobPath == QLatin1String("/")) {
             completeServiceAction(unitName, action, true);
+            maybeUnsubscribeWhenIdle();
             return;
         }
 
@@ -1120,19 +1367,28 @@ void SystemdUserManager::runUnitControlAction(const QString &unitName,
                                   action,
                                   result == QLatin1String("done"),
                                   result);
+            maybeUnsubscribeWhenIdle();
             return;
         }
 
-        m_pendingJobs.insert(jobPath, PendingJob{unitName, action});
-
-        // Safety fallback in case JobRemoved is missed (e.g. if Subscribe failed).
-        QTimer::singleShot(8000, this, [this, jobPath]() {
+        // Cancellable safety fallback in case JobRemoved is missed (e.g. Subscribe failed).
+        auto *fallbackTimer = new QTimer(this);
+        fallbackTimer->setSingleShot(true);
+        fallbackTimer->setTimerType(Qt::VeryCoarseTimer);
+        fallbackTimer->setInterval(8000);
+        connect(fallbackTimer, &QTimer::timeout, this, [this, jobPath]() {
             if (!m_pendingJobs.contains(jobPath)) {
                 return;
             }
             const PendingJob job = m_pendingJobs.take(jobPath);
+            if (job.fallbackTimer) {
+                job.fallbackTimer->deleteLater();
+            }
             completeServiceAction(job.unitName, job.action, true);
+            maybeUnsubscribeWhenIdle();
         });
+        m_pendingJobs.insert(jobPath, PendingJob{unitName, action, fallbackTimer});
+        fallbackTimer->start();
     });
 }
 
@@ -1186,7 +1442,11 @@ void SystemdUserManager::setServiceEnabled(const QString &unitName, bool enabled
             setLastError(errMsg);
             setStatusMessage(errMsg);
             setBusy(false);
-            refresh();
+            if (m_appActive) {
+                refreshInternal(true);
+            } else {
+                m_pendingRefresh = true;
+            }
             emit serviceActionCompleted(unitName, action, false, errMsg);
             return;
         }
@@ -1205,7 +1465,7 @@ void SystemdUserManager::setServiceEnabled(const QString &unitName, bool enabled
             reloadWatcher->deleteLater();
 
             const bool ok = (reloadReply.type() != QDBusMessage::ErrorMessage);
-            m_metadataDirty = true;
+            m_unitFilesDirty = true;
             if (!ok) {
                 const QString errMsg = reloadReply.errorMessage().trimmed().isEmpty()
                     ? QStringLiteral("%1: %2 failed").arg(unitName, action)
@@ -1213,12 +1473,16 @@ void SystemdUserManager::setServiceEnabled(const QString &unitName, bool enabled
                 setLastError(errMsg);
                 setStatusMessage(errMsg);
                 setBusy(false);
-                refresh();
+                if (m_appActive) {
+                    refreshInternal(true);
+                } else {
+                    m_pendingRefresh = true;
+                }
                 emit serviceActionCompleted(unitName, action, false, errMsg);
                 return;
             }
 
-            completeServiceAction(unitName, action, true);
+            completeServiceAction(unitName, action, true, QString(), true);
         });
     });
 }

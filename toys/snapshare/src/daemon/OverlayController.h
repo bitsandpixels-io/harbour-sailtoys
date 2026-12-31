@@ -66,6 +66,7 @@ public:
 
     bool receiveShareConfiguration(const QVariantMap &configuration);
 
+    Q_INVOKABLE QString stagedFilePath(int index) const;
     Q_INVOKABLE void setInteractiveRect(int x, int y, int width, int height);
     Q_INVOKABLE void setInteractiveRects(int bx, int by, int bw, int bh,
                                          int px, int py, int pw, int ph);
@@ -99,6 +100,8 @@ signals:
 private slots:
     void onDisplayStatusChanged(const QString &status);
     void onNotificationActionInvoked(uint id, const QString &actionKey);
+    void onNotificationClosed(uint id, uint reason);
+    void onWatcherDirectoriesChanged(const QStringList &dirs);
     void releaseView();
 
 private:
@@ -111,10 +114,12 @@ private:
     void loadSettings();
     void saveSettings() const;
     void updateWatchedDirectories();
-    void setupMceMonitoring();
-    void setupNotificationListener();
+    void updateMceSubscription();
+    void connectNotificationListener();
+    void disconnectNotificationListener();
     void publishNotification(const QString &filePath, const QString &fileName);
     bool stageImageFile(const QString &filePath, const QString &hintMimeType = QString());
+    void rebuildStagedImagesCache();
     void presentOverlay();
     void hideAndScheduleRelease();
     void ensureViewCreated();
@@ -130,8 +135,14 @@ private:
     QString m_lastPhotoPath;
     QString m_lastMimeType;
     QList<StagedImage> m_stagedImages;
+    QVariantList m_cachedStagedImages;
     bool m_overlayVisible = false;
+    bool m_shareProxyActive = false;
     bool m_displayOff = false;
+    bool m_mceSubscribed = false;
+    bool m_mceQueryInFlight = false;
+    bool m_pendingPresentOnDisplayCheck = false;
+    bool m_notifListenerConnected = false;
     uint m_lastNotificationId = 0;
     QRect m_buttonRect;
     QRect m_panelRect;
