@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="86" height="86" viewBox="0 0 86 86">
+  <defs>
+    <linearGradient id="ssBg" gradientUnits="userSpaceOnUse" x1="0.717" y1="85.283" x2="85.283" y2="0.717">
+      <stop offset="0" stop-color="#0A5472"/>
+      <stop offset="0.55" stop-color="#1188A2"/>
+      <stop offset="1" stop-color="#2BC7C4"/>
+    </linearGradient>
+    <linearGradient id="ssPhoto" gradientUnits="userSpaceOnUse" x1="-16" y1="10" x2="16" y2="-19">
+      <stop offset="0" stop-color="#0E6B8A"/>
+      <stop offset="1" stop-color="#48D8D2"/>
+    </linearGradient>
+    <linearGradient id="ssBadge" gradientUnits="userSpaceOnUse" x1="54" y1="33" x2="72" y2="15">
+      <stop offset="0" stop-color="#EB941A"/>
+      <stop offset="1" stop-color="#FFD24C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Official Sailfish OS leaf base shape (top-right & bottom-left sharp r=1.423, 0.3px edge inset) -->
+  <path fill="url(#ssBg)" d="M84.277,0.3 H43 C19.417,0.3 0.3,19.418 0.3,43 V84.277 C0.3,85.063 0.937,85.7 1.723,85.7 H43 C66.583,85.7 85.7,66.582 85.7,43 V1.723 C85.7,0.937 85.063,0.3 84.277,0.3 Z"/>
+
+  <!-- Back tilted Polaroid frame (7 deg) -->
+  <g transform="translate(46.5, 45.5) rotate(7)">
+    <rect x="-20" y="-23" width="40" height="46" rx="2.6" fill="#E8FAFC" opacity="0.65"/>
+  </g>
+
+  <!-- Front straight Polaroid frame -->
+  <g transform="translate(40.5, 45.5)">
+    <rect x="-20" y="-23" width="40" height="46" rx="2.6" fill="#FFFFFF"/>
+    <rect x="-16" y="-19" width="32" height="29" rx="1.2" fill="url(#ssPhoto)"/>
+    <circle cx="8" cy="-10" r="4.2" fill="#FFD24C"/>
+    <path fill="#094A64" opacity="0.88" d="M-16,10 L-4,-3 L6,6 L10,2 L16,10 Z"/>
+  </g>
+
+  <!-- Warm amber share badge -->
+  <circle cx="62.5" cy="24.5" r="10.8" fill="url(#ssBadge)"/>
+  <path fill="#FFFFFF" d="M62.5,18.7 L68.5,24.2 L62.5,29.7 V26.3 C58.9,26.3 56.6,27.5 55.1,30.0 C55.6,25.7 58.2,22.3 62.5,21.8 Z"/>
+</svg>
