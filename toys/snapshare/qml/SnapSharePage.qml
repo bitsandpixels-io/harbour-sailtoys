@@ -1,6 +1,5 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import Sailfish.Share 1.0
 import harbour.sailtoys.snapshare 1.0
 
 Page {
@@ -10,12 +9,10 @@ Page {
 
     SnapShareController {
         id: appController
-        active: Qt.application.active && page.status === PageStatus.Active
-    }
-
-    ShareAction {
-        id: directShareAction
-        title: qsTr("Share photo")
+        active: Qt.application.active
+                && pageStack.currentPage !== null
+                && (pageStack.currentPage === page
+                    || pageStack.currentPage.objectName === "snapShareConfigurePage")
     }
 
     SilicaFlickable {
@@ -23,6 +20,16 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
+            MenuItem {
+                text: qsTr("About")
+                onClicked: pageStack.push(Qt.resolvedUrl("SnapShareAboutPage.qml"))
+            }
+            MenuItem {
+                text: qsTr("Configure")
+                onClicked: pageStack.push(Qt.resolvedUrl("SnapShareConfigurePage.qml"), {
+                    controller: appController
+                })
+            }
             MenuItem {
                 text: qsTr("Refresh status")
                 onClicked: appController.refresh()
@@ -48,23 +55,16 @@ Page {
                 title: qsTr("SnapShare")
             }
 
-            SectionHeader {
-                text: qsTr("systemd --user Daemon")
-            }
-
             DetailItem {
-                label: qsTr("Service")
+                label: qsTr("Status")
                 value: appController.daemonRunning ? qsTr("Running") : qsTr("Stopped")
             }
 
             DetailItem {
                 label: qsTr("Watched folders")
-                value: appController.watchedDirs.join("\n")
-            }
-
-            DetailItem {
-                label: qsTr("Status")
-                value: appController.statusMessage
+                value: appController.watchedDirs.length > 0
+                       ? appController.watchedDirs.join("\n")
+                       : qsTr("None")
             }
 
             Row {
@@ -88,28 +88,26 @@ Page {
                 }
             }
 
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Dismiss Overlay")
+                visible: appController.overlayVisible
+                onClicked: appController.dismissOverlay()
+            }
+
             TextSwitch {
                 text: qsTr("Start automatically on login")
-                description: qsTr("Enables harbour-sailtoys-snapshare-daemon.service in user-session.target")
+                description: qsTr("Starts SnapShare automatically in the background when you log in")
                 checked: appController.serviceEnabled
                 onClicked: appController.setServiceEnabled(!appController.serviceEnabled)
             }
 
-            TextSwitch {
-                text: qsTr("Also watch Screenshots")
-                description: qsTr("Watch ~/Pictures/Screenshots in addition to ~/Pictures/Camera")
-                checked: appController.watchScreenshots
-                enabled: appController.daemonRunning
-                onClicked: appController.setWatchScreenshots(!appController.watchScreenshots)
-            }
-
             SectionHeader {
-                text: qsTr("UI Trigger Mode")
+                text: qsTr("Mode")
             }
 
             ComboBox {
                 label: qsTr("Trigger")
-                enabled: appController.daemonRunning
                 currentIndex: {
                     if (appController.mode === "notification") return 1
                     if (appController.mode === "both") return 2
@@ -117,73 +115,18 @@ Page {
                 }
                 menu: ContextMenu {
                     MenuItem {
-                        text: qsTr("Floating Overlay (CATEGORY=notification)")
+                        text: qsTr("Floating Overlay")
                         onClicked: appController.setMode("overlay")
                     }
                     MenuItem {
-                        text: qsTr("System Notification (Nemo.Notifications)")
+                        text: qsTr("System Notification")
                         onClicked: appController.setMode("notification")
                     }
                     MenuItem {
-                        text: qsTr("Both Overlay & Notification")
+                        text: qsTr("Both")
                         onClicked: appController.setMode("both")
                     }
                 }
-            }
-
-            SectionHeader {
-                text: qsTr("Last Captured Photo")
-            }
-
-            Image {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(page.width - Theme.horizontalPageMargin * 2, Theme.itemSizeHuge * 2.5)
-                height: width * 0.75
-                visible: appController.lastPhotoPath.length > 0
-                source: (Qt.application.active && appController.lastPhotoPath.length > 0)
-                        ? ("file://" + appController.lastPhotoPath)
-                        : ""
-                sourceSize.width: Math.round(width)
-                sourceSize.height: Math.round(height)
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-            }
-
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                wrapMode: Text.WrapAnywhere
-                font.pixelSize: Theme.fontSizeExtraSmall
-                color: Theme.secondaryColor
-                text: appController.lastPhotoPath.length > 0
-                      ? appController.lastPhotoPath
-                      : qsTr("No photo captured yet. Tap 'Simulate Photo' or take a picture.")
-            }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Theme.paddingMedium
-                visible: appController.lastPhotoPath.length > 0
-
-                Button {
-                    text: qsTr("Share via Sailfish.Share")
-                    onClicked: {
-                        directShareAction.resources = [ appController.lastPhotoPath ]
-                        directShareAction.mimeType = appController.lastMimeType
-                        directShareAction.trigger()
-                    }
-                }
-
-                Button {
-                    text: qsTr("Dismiss Overlay")
-                    visible: appController.overlayVisible
-                    onClicked: appController.dismissOverlay()
-                }
-            }
-
-            DetailItem {
-                label: qsTr("Shares triggered")
-                value: String(appController.shareCount)
             }
         }
 

@@ -12,6 +12,8 @@ class ServiceModel : public QAbstractListModel
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY countChanged)
     Q_PROPERTY(int toyCount READ toyCount NOTIFY countChanged)
+    Q_PROPERTY(int runningToyCount READ runningToyCount NOTIFY statsChanged)
+    Q_PROPERTY(int errorToyCount READ errorToyCount NOTIFY statsChanged)
     Q_PROPERTY(QString filterMode READ filterMode WRITE setFilterMode NOTIFY filterModeChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
 
@@ -41,6 +43,8 @@ public:
 
     int totalCount() const;
     int toyCount() const;
+    int runningToyCount() const;
+    int errorToyCount() const;
 
     QString filterMode() const;
     void setFilterMode(const QString &mode);
@@ -59,6 +63,7 @@ public:
 
 signals:
     void countChanged();
+    void statsChanged();
     void filterModeChanged();
     void searchQueryChanged();
 
@@ -71,4 +76,6 @@ private:
     QString m_searchQuery;
     int m_lastTotalCount = 0;
     int m_lastToyCount = 0;
+    int m_lastRunningToyCount = 0;
+    int m_lastErrorToyCount = 0;
 };

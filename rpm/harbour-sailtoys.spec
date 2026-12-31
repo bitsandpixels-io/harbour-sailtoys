@@ -26,6 +26,7 @@ opening toy UIs, and SplitMode=none journal log inspection.
 Summary:    SnapShare toy — photo capture watcher and one-tap share overlay
 Requires:   sailfishsilica-qt5 >= 0.10.9
 Requires:   sailfishshare-components
+Requires:   sailfish-components-pickers-qt5
 Requires:   nemo-qml-plugin-dbus-qt5
 
 %description snapshare

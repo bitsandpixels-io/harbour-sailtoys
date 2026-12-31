@@ -93,6 +93,28 @@ int ServiceModel::toyCount() const
     return count;
 }
 
+int ServiceModel::runningToyCount() const
+{
+    int count = 0;
+    for (const ServiceUnit &unit : m_allUnits) {
+        if (unit.isToy && unit.isActive()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int ServiceModel::errorToyCount() const
+{
+    int count = 0;
+    for (const ServiceUnit &unit : m_allUnits) {
+        if (unit.isToy && unit.isError()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 QString ServiceModel::filterMode() const
 {
     return m_filterMode;
@@ -229,11 +251,23 @@ void ServiceModel::rebuildVisible()
 
     const int nextTotal = totalCount();
     const int nextToy = toyCount();
-    if (prevVisibleCount != m_visibleUnits.size()
+    const int nextRunning = runningToyCount();
+    const int nextError = errorToyCount();
+    const bool countsChanged = (prevVisibleCount != m_visibleUnits.size()
         || m_lastTotalCount != nextTotal
-        || m_lastToyCount != nextToy) {
+        || m_lastToyCount != nextToy);
+    const bool toyStatsChanged = (m_lastToyCount != nextToy
+        || m_lastRunningToyCount != nextRunning
+        || m_lastErrorToyCount != nextError);
+
+    if (countsChanged) {
         m_lastTotalCount = nextTotal;
         m_lastToyCount = nextToy;
         emit countChanged();
+    }
+    if (toyStatsChanged) {
+        m_lastRunningToyCount = nextRunning;
+        m_lastErrorToyCount = nextError;
+        emit statsChanged();
     }
 }

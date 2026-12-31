@@ -23,6 +23,12 @@ struct ServiceUnit
             || activeState == QLatin1String("reloading");
     }
 
+    bool isError() const
+    {
+        return activeState == QLatin1String("failed")
+            || loadState == QLatin1String("error");
+    }
+
     bool isEnabled() const
     {
         return unitFileState == QLatin1String("enabled");

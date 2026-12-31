@@ -49,11 +49,23 @@ CoverBackground {
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: qsTr("%1 toys / %2 services")
+                text: qsTr("%1 / %2 running")
+                      .arg(systemdManager.serviceModel.runningToyCount)
                       .arg(systemdManager.serviceModel.toyCount)
-                      .arg(systemdManager.serviceModel.totalCount)
                 color: Theme.highlightColor
                 font.pixelSize: Theme.fontSizeSmall
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("%1 errors")
+                      .arg(systemdManager.serviceModel.errorToyCount)
+                color: systemdManager.serviceModel.errorToyCount > 0
+                       ? "#f44336"
+                       : Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
                 wrapMode: Text.Wrap
             }
         }

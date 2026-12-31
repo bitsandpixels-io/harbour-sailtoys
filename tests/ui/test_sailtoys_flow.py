@@ -306,6 +306,8 @@ class SailToysUITest(unittest.TestCase):
             "test ! -e /usr/share/applications/harbour-sailtoys-snapshare.desktop && "
             "test -x /usr/bin/harbour-sailtoys-snapshare-daemon && "
             "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapSharePage.qml && "
+            "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapShareAboutPage.qml && "
+            "test -f /usr/share/harbour-sailtoys/toys/snapshare/SnapShareConfigurePage.qml && "
             "echo PACKAGING_OK"
         ).strip()
         self.assertEqual(check_out, "PACKAGING_OK")
@@ -332,7 +334,32 @@ class SailToysUITest(unittest.TestCase):
         ).strip()
         self.assertEqual(external_ui, "", "SnapShare UI should run inside SailToys, not a separate binary")
 
-        # Swipe back inside SnapSharePage -> returns seamlessly to SailToys MainPage.
+        # Pull down on SnapSharePage to open the pulley menu, then tap "Configure" (2nd item).
+        self.ui.swipe(
+            self.layout.w * 0.50,
+            self.layout.h * 0.58,
+            self.layout.w * 0.50,
+            self.layout.h * 0.58 + self.layout.sm * 4.7,
+            duration_ms=900,
+            steps=42,
+        )
+        time.sleep(0.8)
+        self.tap((self.layout.w * 0.50, self.layout.sm * 2.55), wait=1.2)
+        self.shot("05b_snapshare_configure")
+
+        # Toggle Screenshots switch on SnapShareConfigurePage (2nd TextSwitch under Quick folders).
+        screenshots_switch_y = self.layout.h * 0.255
+        self.tap((self.layout.w * 0.50, screenshots_switch_y), wait=1.0)
+        snap_status_raw = self.ui.run_remote(
+            'DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/dbus/user_bus_socket" '
+            'dbus-send --session --print-reply=literal --dest=org.bitsandpixels.snapshare '
+            '/org/bitsandpixels/snapshare org.bitsandpixels.snapshare.statusJson'
+        ).strip()
+        snap_status = json.loads(snap_status_raw)
+        self.assertIn("/home/defaultuser/Pictures/Screenshots", snap_status.get("watchedDirs", []))
+
+        # Restore default watched folders (Camera only) and go back to SnapSharePage.
+        self.tap((self.layout.w * 0.50, screenshots_switch_y), wait=0.8)
         self.ui.swipe(
             self.layout.w * 0.20,
             self.layout.h * 0.14,
@@ -341,6 +368,30 @@ class SailToysUITest(unittest.TestCase):
             duration_ms=280,
         )
         time.sleep(1.0)
+
+        # Pull down on SnapSharePage to open the pulley menu, then tap "About" (1st item).
+        self.ui.swipe(
+            self.layout.w * 0.50,
+            self.layout.h * 0.58,
+            self.layout.w * 0.50,
+            self.layout.h * 0.58 + self.layout.sm * 4.7,
+            duration_ms=900,
+            steps=42,
+        )
+        time.sleep(0.8)
+        self.tap((self.layout.w * 0.50, self.layout.sm * 1.90), wait=1.2)
+        self.shot("05c_snapshare_about")
+
+        # Swipe back twice: SnapShareAboutPage -> SnapSharePage -> MainPage.
+        for _ in range(2):
+            self.ui.swipe(
+                self.layout.w * 0.20,
+                self.layout.h * 0.14,
+                self.layout.w * 0.85,
+                self.layout.h * 0.14,
+                duration_ms=280,
+            )
+            time.sleep(0.9)
 
         # Open Configuration from MainPage PullDownMenu (3 items: Search, Configuration, Refresh).
         pull_start_y = self.layout.h * 0.55

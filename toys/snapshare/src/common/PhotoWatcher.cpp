@@ -56,31 +56,74 @@ PhotoWatcher::~PhotoWatcher()
 
 void PhotoWatcher::setWatchedDirectories(const QStringList &dirs)
 {
-    clearAllPending();
-    clearWatches();
-    m_dirs.clear();
-
+    QStringList nextDirs;
+    QStringList absNextDirs;
     for (const QString &rawDir : dirs) {
-        const QString cleanDir = QDir::cleanPath(rawDir);
-        if (cleanDir.isEmpty() || m_dirs.contains(cleanDir)) {
-            continue;
+        const QString cleanDir = QDir::cleanPath(rawDir.trimmed());
+        if (!cleanDir.isEmpty() && !nextDirs.contains(cleanDir)) {
+            nextDirs.append(cleanDir);
+            absNextDirs.append(QDir(cleanDir).absolutePath());
         }
+    }
+
+    if (nextDirs == m_dirs && (!m_dirs.isEmpty() || m_wdToDir.isEmpty())) {
+        return;
+    }
+
+    // Remove watches and pending file retries only for directories no longer watched.
+    if (m_inotifyFd >= 0) {
+        QList<int> toRemove;
+        for (auto it = m_wdToDir.constBegin(); it != m_wdToDir.constEnd(); ++it) {
+            if (!absNextDirs.contains(it.value())) {
+                toRemove.append(it.key());
+            }
+        }
+        for (int wd : toRemove) {
+            const QString removedDir = m_wdToDir.take(wd);
+            ::inotify_rm_watch(m_inotifyFd, wd);
+            const QString prefix = removedDir + QLatin1Char('/');
+            const QList<QString> pendingKeys = m_pending.keys();
+            for (const QString &pendingPath : pendingKeys) {
+                if (pendingPath.startsWith(prefix)) {
+                    clearPending(pendingPath);
+                }
+            }
+        }
+    }
+
+    QStringList activeDirs;
+    for (const QString &cleanDir : nextDirs) {
         QDir dir(cleanDir);
         if (!dir.exists()) {
             dir.mkpath(QStringLiteral("."));
         }
-        if (dir.exists()) {
-            m_dirs.append(cleanDir);
-            if (m_inotifyFd >= 0) {
-                const QByteArray encoded = QFile::encodeName(dir.absolutePath());
-                const int wd = ::inotify_add_watch(m_inotifyFd, encoded.constData(), kWatchMask);
-                if (wd >= 0) {
-                    m_wdToDir.insert(wd, dir.absolutePath());
-                } else {
-                    qWarning() << "PhotoWatcher: inotify_add_watch failed for" << cleanDir << "errno:" << errno;
-                }
+        if (!dir.exists()) {
+            continue;
+        }
+        const QString absPath = dir.absolutePath();
+        activeDirs.append(cleanDir);
+
+        bool alreadyWatched = false;
+        for (auto it = m_wdToDir.constBegin(); it != m_wdToDir.constEnd(); ++it) {
+            if (it.value() == absPath) {
+                alreadyWatched = true;
+                break;
             }
         }
+        if (!alreadyWatched && m_inotifyFd >= 0) {
+            const QByteArray encoded = QFile::encodeName(absPath);
+            const int wd = ::inotify_add_watch(m_inotifyFd, encoded.constData(), kWatchMask);
+            if (wd >= 0) {
+                m_wdToDir.insert(wd, absPath);
+            } else {
+                qWarning() << "PhotoWatcher: inotify_add_watch failed for" << cleanDir << "errno:" << errno;
+            }
+        }
+    }
+
+    m_dirs = activeDirs;
+    if (m_notifier) {
+        m_notifier->setEnabled(!m_wdToDir.isEmpty());
     }
 }
 

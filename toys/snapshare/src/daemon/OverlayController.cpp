@@ -20,12 +20,29 @@
 #include <QQuickView>
 #include <QRegion>
 #include <QScreen>
+#include <QSettings>
 #include <QUrl>
 #include <QVariantMap>
 #include <qpa/qplatformnativeinterface.h>
 
 namespace {
 constexpr int kViewReleaseDelayMs = 2500;
+const QLatin1String kSettingsOrg("org.bitsandpixels");
+const QLatin1String kSettingsApp("harbour-sailtoys-snapshare");
+const QLatin1String kWatchedDirsKey("watchedDirs");
+const QLatin1String kModeKey("mode");
+
+QStringList normalizeWatchedDirs(const QStringList &rawDirs)
+{
+    QStringList normalized;
+    for (const QString &raw : rawDirs) {
+        const QString clean = QDir::cleanPath(raw.trimmed());
+        if (!clean.isEmpty() && !normalized.contains(clean)) {
+            normalized.append(clean);
+        }
+    }
+    return normalized;
+}
 
 QString resolveQmlPath(const QString &relativePath)
 {
@@ -70,6 +87,7 @@ OverlayController::~OverlayController()
 
 bool OverlayController::init()
 {
+    loadSettings();
     updateWatchedDirectories();
     setupMceMonitoring();
     setupNotificationListener();
@@ -81,9 +99,9 @@ QString OverlayController::mode() const
     return m_mode;
 }
 
-bool OverlayController::watchScreenshots() const
+QStringList OverlayController::watchedDirs() const
 {
-    return m_watchScreenshots;
+    return m_watchedDirs;
 }
 
 QString OverlayController::lastPhotoPath() const
@@ -143,7 +161,6 @@ QString OverlayController::statusJson() const
     QJsonObject obj;
     obj.insert(QStringLiteral("running"), true);
     obj.insert(QStringLiteral("mode"), m_mode);
-    obj.insert(QStringLiteral("watchScreenshots"), m_watchScreenshots);
     obj.insert(QStringLiteral("lastPhotoPath"), m_lastPhotoPath);
     obj.insert(QStringLiteral("lastMimeType"), m_lastMimeType);
     obj.insert(QStringLiteral("overlayVisible"), m_overlayVisible);
@@ -235,20 +252,23 @@ void OverlayController::setMode(const QString &mode)
         return;
     }
     m_mode = normalized;
+    saveSettings();
     emit modeChanged(m_mode);
     if (m_mode == QLatin1String(SnapShare::MODE_NOTIFICATION)) {
         dismiss();
     }
 }
 
-void OverlayController::setWatchScreenshots(bool enabled)
+void OverlayController::setWatchedDirs(const QStringList &dirs)
 {
-    if (m_watchScreenshots == enabled) {
+    const QStringList next = normalizeWatchedDirs(dirs);
+    if (m_watchedDirs == next) {
         return;
     }
-    m_watchScreenshots = enabled;
+    m_watchedDirs = next;
+    saveSettings();
     updateWatchedDirectories();
-    emit watchScreenshotsChanged(m_watchScreenshots);
+    emit watchedDirsChanged(m_watchedDirs);
 }
 
 void OverlayController::triggerShare()
@@ -327,17 +347,36 @@ void OverlayController::releaseView()
     m_view = nullptr;
 }
 
+void OverlayController::loadSettings()
+{
+    QSettings settings(kSettingsOrg, kSettingsApp);
+    if (settings.contains(kWatchedDirsKey)) {
+        m_watchedDirs = normalizeWatchedDirs(settings.value(kWatchedDirsKey).toStringList());
+    } else {
+        m_watchedDirs = QStringList{ PhotoWatcher::defaultCameraDirectory() };
+    }
+
+    const QString savedMode = settings.value(kModeKey).toString().trimmed().toLower();
+    if (savedMode == QLatin1String(SnapShare::MODE_OVERLAY)
+        || savedMode == QLatin1String(SnapShare::MODE_NOTIFICATION)
+        || savedMode == QLatin1String(SnapShare::MODE_BOTH)) {
+        m_mode = savedMode;
+    }
+}
+
+void OverlayController::saveSettings() const
+{
+    QSettings settings(kSettingsOrg, kSettingsApp);
+    settings.setValue(kWatchedDirsKey, m_watchedDirs);
+    settings.setValue(kModeKey, m_mode);
+}
+
 void OverlayController::updateWatchedDirectories()
 {
     if (!m_watcher) {
         return;
     }
-    QStringList dirs;
-    dirs << PhotoWatcher::defaultCameraDirectory();
-    if (m_watchScreenshots) {
-        dirs << PhotoWatcher::defaultScreenshotsDirectory();
-    }
-    m_watcher->setWatchedDirectories(dirs);
+    m_watcher->setWatchedDirectories(m_watchedDirs);
 }
 
 void OverlayController::setupMceMonitoring()

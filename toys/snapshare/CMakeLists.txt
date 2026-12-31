@@ -97,7 +97,10 @@ install(TARGETS harboursailtoyssnapshareqml
 install(FILES src/qml/qmldir
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/qt5/qml/harbour/sailtoys/snapshare
 )
-install(FILES qml/SnapSharePage.qml
+install(FILES
+    qml/SnapSharePage.qml
+    qml/SnapShareAboutPage.qml
+    qml/SnapShareConfigurePage.qml
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/harbour-sailtoys/toys/snapshare
 )
 install(DIRECTORY qml/overlay

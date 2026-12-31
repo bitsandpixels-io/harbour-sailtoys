@@ -9,16 +9,20 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDir>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QTimer>
 
 namespace {
 constexpr const char *SYSTEMD_SERVICE = "org.freedesktop.systemd1";
 constexpr const char *SYSTEMD_PATH = "/org/freedesktop/systemd1";
 constexpr const char *SYSTEMD_MANAGER_IFACE = "org.freedesktop.systemd1.Manager";
+const QLatin1String kSettingsOrg("org.bitsandpixels");
+const QLatin1String kSettingsApp("harbour-sailtoys-snapshare");
+const QLatin1String kWatchedDirsKey("watchedDirs");
+const QLatin1String kModeKey("mode");
 
 QDBusMessage createSystemdCall(const QString &method)
 {
@@ -39,13 +43,25 @@ QDBusMessage createDaemonCall(const QString &method)
         method
     );
 }
+
+QStringList normalizeDirs(const QStringList &rawDirs)
+{
+    QStringList out;
+    for (const QString &raw : rawDirs) {
+        const QString clean = QDir::cleanPath(raw.trimmed());
+        if (!clean.isEmpty() && !out.contains(clean)) {
+            out.append(clean);
+        }
+    }
+    return out;
+}
 } // namespace
 
 AppController::AppController(QObject *parent)
     : QObject(parent)
-    , m_watchedDirs(QStringList{ PhotoWatcher::defaultCameraDirectory() })
-    , m_statusMessage(QStringLiteral("Checking daemon..."))
 {
+    loadLocalSettings();
+
     m_serviceWatcher = new QDBusServiceWatcher(
         QString::fromLatin1(SnapShare::DBUS_SERVICE),
         QDBusConnection::sessionBus(),
@@ -62,8 +78,7 @@ AppController::AppController(QObject *parent)
     connect(m_serviceWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this]() {
         m_daemonRunning = false;
         m_overlayVisible = false;
-        m_watchedDirs = QStringList{ PhotoWatcher::defaultCameraDirectory() };
-        m_statusMessage = QStringLiteral("Daemon stopped");
+        loadLocalSettings();
         if (!m_active) {
             m_dirty = true;
             return;
@@ -93,13 +108,10 @@ void AppController::setActive(bool active)
 bool AppController::daemonRunning() const { return m_daemonRunning; }
 bool AppController::serviceEnabled() const { return m_serviceEnabled; }
 QString AppController::mode() const { return m_mode; }
-bool AppController::watchScreenshots() const { return m_watchScreenshots; }
-QString AppController::lastPhotoPath() const { return m_lastPhotoPath; }
-QString AppController::lastMimeType() const { return m_lastMimeType; }
 bool AppController::overlayVisible() const { return m_overlayVisible; }
-int AppController::shareCount() const { return m_shareCount; }
 QStringList AppController::watchedDirs() const { return m_watchedDirs; }
-QString AppController::statusMessage() const { return m_statusMessage; }
+QString AppController::defaultCameraDir() const { return PhotoWatcher::defaultCameraDirectory(); }
+QString AppController::defaultScreenshotsDir() const { return PhotoWatcher::defaultScreenshotsDirectory(); }
 
 void AppController::refresh()
 {
@@ -117,11 +129,7 @@ void AppController::startDaemon()
     auto *watcher = new QDBusPendingCallWatcher(pending, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
         QDBusPendingReply<void> reply = *w;
-        if (reply.isError()) {
-            const QString err = reply.error().message().trimmed();
-            m_statusMessage = err.isEmpty() ? QStringLiteral("Failed to start systemd service") : err;
-            emit stateChanged();
-        } else {
+        if (!reply.isError()) {
             queryDaemonStatus();
         }
         w->deleteLater();
@@ -137,10 +145,8 @@ void AppController::stopDaemon()
     auto *watcher = new QDBusPendingCallWatcher(pending, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
         QDBusPendingReply<void> reply = *w;
-        if (reply.isError()) {
-            const QString err = reply.error().message().trimmed();
-            m_statusMessage = err.isEmpty() ? QStringLiteral("Failed to stop systemd service") : err;
-            emit stateChanged();
+        if (!reply.isError()) {
+            queryDaemonStatus();
         }
         w->deleteLater();
     });
@@ -160,11 +166,6 @@ void AppController::setServiceEnabled(bool enabled)
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, enabled](QDBusPendingCallWatcher *w) {
         QDBusPendingReply<void> reply = *w;
         if (reply.isError()) {
-            const QString err = reply.error().message().trimmed();
-            if (!err.isEmpty()) {
-                m_statusMessage = err;
-                emit stateChanged();
-            }
             queryUnitFileState();
         } else {
             m_serviceEnabled = enabled;
@@ -177,16 +178,68 @@ void AppController::setServiceEnabled(bool enabled)
 
 void AppController::setMode(const QString &mode)
 {
-    QDBusMessage msg = createDaemonCall(QStringLiteral("setMode"));
-    msg << mode;
-    QDBusConnection::sessionBus().asyncCall(msg);
+    const QString normalized = mode.trimmed().toLower();
+    if (normalized != QLatin1String(SnapShare::MODE_OVERLAY)
+        && normalized != QLatin1String(SnapShare::MODE_NOTIFICATION)
+        && normalized != QLatin1String(SnapShare::MODE_BOTH)) {
+        return;
+    }
+    if (m_mode != normalized) {
+        m_mode = normalized;
+        if (!m_daemonRunning) {
+            saveLocalSettings();
+        }
+        emit stateChanged();
+    }
+    if (m_daemonRunning) {
+        QDBusMessage msg = createDaemonCall(QStringLiteral("setMode"));
+        msg << normalized;
+        QDBusConnection::sessionBus().asyncCall(msg);
+    }
 }
 
-void AppController::setWatchScreenshots(bool enabled)
+void AppController::setWatchedDirs(const QStringList &dirs)
 {
-    QDBusMessage msg = createDaemonCall(QStringLiteral("setWatchScreenshots"));
-    msg << enabled;
-    QDBusConnection::sessionBus().asyncCall(msg);
+    const QStringList normalized = normalizeDirs(dirs);
+    if (m_watchedDirs != normalized) {
+        m_watchedDirs = normalized;
+        if (!m_daemonRunning) {
+            saveLocalSettings();
+        }
+        emit stateChanged();
+    }
+    if (m_daemonRunning) {
+        QDBusMessage msg = createDaemonCall(QStringLiteral("setWatchedDirs"));
+        msg << normalized;
+        QDBusConnection::sessionBus().asyncCall(msg);
+    }
+}
+
+void AppController::addWatchedDir(const QString &dir)
+{
+    const QString clean = QDir::cleanPath(dir.trimmed());
+    if (clean.isEmpty()) {
+        return;
+    }
+    QStringList next = m_watchedDirs;
+    if (!next.contains(clean)) {
+        next.append(clean);
+        setWatchedDirs(next);
+    }
+}
+
+void AppController::removeWatchedDir(const QString &dir)
+{
+    const QString clean = QDir::cleanPath(dir.trimmed());
+    QStringList next = m_watchedDirs;
+    if (next.removeAll(clean) > 0) {
+        setWatchedDirs(next);
+    }
+}
+
+void AppController::resetWatchedDirs()
+{
+    setWatchedDirs(QStringList{ PhotoWatcher::defaultCameraDirectory() });
 }
 
 void AppController::simulateNewPhoto()
@@ -201,10 +254,7 @@ void AppController::simulateNewPhoto()
     auto *watcher = new QDBusPendingCallWatcher(pending, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
         QDBusPendingReply<QString> reply = *w;
-        if (!reply.isError() && !reply.value().isEmpty()) {
-            m_statusMessage = QStringLiteral("Captured %1").arg(QFileInfo(reply.value()).fileName());
-            emit stateChanged();
-        } else {
+        if (reply.isError() || reply.value().isEmpty()) {
             simulatePhotoOfflineFallback();
         }
         w->deleteLater();
@@ -228,37 +278,11 @@ void AppController::onModeChanged(const QString &mode)
     }
 }
 
-void AppController::onWatchScreenshotsChanged(bool enabled)
+void AppController::onWatchedDirsChanged(const QStringList &dirs)
 {
-    m_watchScreenshots = enabled;
-    QStringList dirs;
-    dirs << PhotoWatcher::defaultCameraDirectory();
-    if (enabled) {
-        dirs << PhotoWatcher::defaultScreenshotsDirectory();
-    }
-    m_watchedDirs = dirs;
-    if (!m_active) {
-        m_dirty = true;
-        return;
-    }
-    emit stateChanged();
-}
-
-void AppController::onLastPhotoChanged(const QString &filePath, const QString &mimeType)
-{
-    m_lastPhotoPath = filePath;
-    m_lastMimeType = mimeType;
-    if (!m_active) {
-        m_dirty = true;
-        return;
-    }
-    emit stateChanged();
-}
-
-void AppController::onOverlayVisibleChanged(bool visible)
-{
-    if (m_overlayVisible != visible) {
-        m_overlayVisible = visible;
+    const QStringList normalized = normalizeDirs(dirs);
+    if (m_watchedDirs != normalized) {
+        m_watchedDirs = normalized;
         if (!m_active) {
             m_dirty = true;
             return;
@@ -267,10 +291,10 @@ void AppController::onOverlayVisibleChanged(bool visible)
     }
 }
 
-void AppController::onShareCountChanged(int count)
+void AppController::onOverlayVisibleChanged(bool visible)
 {
-    if (m_shareCount != count) {
-        m_shareCount = count;
+    if (m_overlayVisible != visible) {
+        m_overlayVisible = visible;
         if (!m_active) {
             m_dirty = true;
             return;
@@ -288,14 +312,10 @@ void AppController::connectDaemonSignals()
 
     bus.connect(service, path, iface, QStringLiteral("modeChanged"),
                 this, SLOT(onModeChanged(QString)));
-    bus.connect(service, path, iface, QStringLiteral("watchScreenshotsChanged"),
-                this, SLOT(onWatchScreenshotsChanged(bool)));
-    bus.connect(service, path, iface, QStringLiteral("lastPhotoChanged"),
-                this, SLOT(onLastPhotoChanged(QString,QString)));
+    bus.connect(service, path, iface, QStringLiteral("watchedDirsChanged"),
+                this, SLOT(onWatchedDirsChanged(QStringList)));
     bus.connect(service, path, iface, QStringLiteral("overlayVisibleChanged"),
                 this, SLOT(onOverlayVisibleChanged(bool)));
-    bus.connect(service, path, iface, QStringLiteral("shareCountChanged"),
-                this, SLOT(onShareCountChanged(int)));
 }
 
 void AppController::queryUnitFileState()
@@ -329,22 +349,14 @@ void AppController::queryDaemonStatus()
                 const QJsonObject obj = doc.object();
                 m_daemonRunning = obj.value(QStringLiteral("running")).toBool(true);
                 m_mode = obj.value(QStringLiteral("mode")).toString(m_mode);
-                m_watchScreenshots = obj.value(QStringLiteral("watchScreenshots")).toBool(false);
-                m_lastPhotoPath = obj.value(QStringLiteral("lastPhotoPath")).toString();
-                if (!m_lastPhotoPath.isEmpty()) {
-                    m_lastMimeType = obj.value(QStringLiteral("lastMimeType")).toString(
-                        PhotoWatcher::detectMimeType(m_lastPhotoPath));
-                }
                 m_overlayVisible = obj.value(QStringLiteral("overlayVisible")).toBool(false);
-                m_shareCount = obj.value(QStringLiteral("shareCount")).toInt(0);
 
                 QStringList dirs;
                 const QJsonArray arr = obj.value(QStringLiteral("watchedDirs")).toArray();
                 for (const QJsonValue &v : arr) {
                     dirs.append(v.toString());
                 }
-                m_watchedDirs = dirs;
-                m_statusMessage = QStringLiteral("Daemon active on D-Bus");
+                m_watchedDirs = normalizeDirs(dirs);
                 emit stateChanged();
                 w->deleteLater();
                 return;
@@ -353,8 +365,7 @@ void AppController::queryDaemonStatus()
 
         m_daemonRunning = false;
         m_overlayVisible = false;
-        m_watchedDirs = QStringList{ PhotoWatcher::defaultCameraDirectory() };
-        m_statusMessage = QStringLiteral("Daemon stopped");
+        loadLocalSettings();
         emit stateChanged();
         w->deleteLater();
     });
@@ -371,17 +382,37 @@ void AppController::reloadSystemdAndQueryUnitState()
     });
 }
 
+void AppController::loadLocalSettings()
+{
+    QSettings settings(kSettingsOrg, kSettingsApp);
+    if (settings.contains(kWatchedDirsKey)) {
+        m_watchedDirs = normalizeDirs(settings.value(kWatchedDirsKey).toStringList());
+    } else {
+        m_watchedDirs = QStringList{ PhotoWatcher::defaultCameraDirectory() };
+    }
+
+    const QString savedMode = settings.value(kModeKey).toString().trimmed().toLower();
+    if (savedMode == QLatin1String(SnapShare::MODE_OVERLAY)
+        || savedMode == QLatin1String(SnapShare::MODE_NOTIFICATION)
+        || savedMode == QLatin1String(SnapShare::MODE_BOTH)) {
+        m_mode = savedMode;
+    }
+}
+
+void AppController::saveLocalSettings() const
+{
+    QSettings settings(kSettingsOrg, kSettingsApp);
+    settings.setValue(kWatchedDirsKey, m_watchedDirs);
+    settings.setValue(kModeKey, m_mode);
+}
+
 void AppController::simulatePhotoOfflineFallback()
 {
-    const QString path = QDir(PhotoWatcher::defaultCameraDirectory()).filePath(
+    const QString dir = !m_watchedDirs.isEmpty()
+        ? m_watchedDirs.first()
+        : PhotoWatcher::defaultCameraDirectory();
+    const QString path = QDir(dir).filePath(
         QStringLiteral("SnapShare_%1.png")
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"))));
-    if (PhotoWatcher::createSamplePhoto(path)) {
-        m_lastPhotoPath = path;
-        m_lastMimeType = PhotoWatcher::detectMimeType(path);
-        m_statusMessage = QStringLiteral("Saved test photo (daemon offline)");
-    } else {
-        m_statusMessage = QStringLiteral("Failed to write sample photo");
-    }
-    emit stateChanged();
+    PhotoWatcher::createSamplePhoto(path);
 }

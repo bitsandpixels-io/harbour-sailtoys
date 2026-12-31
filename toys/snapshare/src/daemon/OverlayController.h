@@ -16,7 +16,7 @@ class OverlayController : public QObject
     Q_CLASSINFO("D-Bus Interface", "org.bitsandpixels.snapshare")
 
     Q_PROPERTY(QString mode READ mode WRITE setMode NOTIFY modeChanged)
-    Q_PROPERTY(bool watchScreenshots READ watchScreenshots WRITE setWatchScreenshots NOTIFY watchScreenshotsChanged)
+    Q_PROPERTY(QStringList watchedDirs READ watchedDirs WRITE setWatchedDirs NOTIFY watchedDirsChanged)
     Q_PROPERTY(QString lastPhotoPath READ lastPhotoPath NOTIFY lastPhotoChanged)
     Q_PROPERTY(QString lastMimeType READ lastMimeType NOTIFY lastPhotoChanged)
     Q_PROPERTY(bool overlayVisible READ overlayVisible NOTIFY overlayVisibleChanged)
@@ -29,7 +29,7 @@ public:
     bool init();
 
     QString mode() const;
-    bool watchScreenshots() const;
+    QStringList watchedDirs() const;
     QString lastPhotoPath() const;
     QString lastMimeType() const;
     bool overlayVisible() const;
@@ -44,14 +44,14 @@ public slots:
     void showPhoto(const QString &filePath);
     void dismiss();
     void setMode(const QString &mode);
-    void setWatchScreenshots(bool enabled);
+    void setWatchedDirs(const QStringList &dirs);
     void triggerShare();
     QString simulatePhoto();
     void quit();
 
 signals:
     void modeChanged(const QString &mode);
-    void watchScreenshotsChanged(bool enabled);
+    void watchedDirsChanged(const QStringList &dirs);
     void lastPhotoChanged(const QString &filePath, const QString &mimeType);
     void overlayVisibleChanged(bool visible);
     void photoDetected(const QString &filePath);
@@ -64,6 +64,8 @@ private slots:
     void releaseView();
 
 private:
+    void loadSettings();
+    void saveSettings() const;
     void updateWatchedDirectories();
     void setupMceMonitoring();
     void setupNotificationListener();
@@ -77,7 +79,7 @@ private:
     QQuickView *m_view = nullptr;
     QTimer m_releaseViewTimer;
     QString m_mode = QString::fromLatin1(SnapShare::MODE_OVERLAY);
-    bool m_watchScreenshots = false;
+    QStringList m_watchedDirs;
     QString m_lastPhotoPath;
     QString m_lastMimeType;
     bool m_overlayVisible = false;

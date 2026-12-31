@@ -207,13 +207,21 @@ private slots:
 
         ServiceModel model;
         QSignalSpy countSpy(&model, SIGNAL(countChanged()));
+        QSignalSpy statsSpy(&model, SIGNAL(statsChanged()));
+
+        alphaRegular.activeState = QStringLiteral("failed");
+        betaToy.activeState = QStringLiteral("active");
+        zebraToy.activeState = QStringLiteral("failed");
 
         model.setAllServices({ alphaRegular, zebraToy, dbusRegular, betaToy });
         QCOMPARE(model.totalCount(), 4);
         QCOMPARE(model.toyCount(), 2);
+        QCOMPARE(model.runningToyCount(), 1);
+        QCOMPARE(model.errorToyCount(), 1);
         // SailToys strictly displays only SailToys services
         QCOMPARE(model.rowCount(), 2);
         QCOMPARE(countSpy.count(), 1);
+        QCOMPARE(statsSpy.count(), 1);
 
         // Toys sorted alphabetically (beta, zebra); non-toy units are hidden
         QCOMPARE(model.get(0).value(QStringLiteral("unitName")).toString(),

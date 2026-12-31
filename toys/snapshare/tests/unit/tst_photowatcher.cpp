@@ -15,6 +15,7 @@ private slots:
     void ignoresPreexistingAndNonImageFiles();
     void detectsNewlyCreatedPngAndJpeg();
     void detectsMovedInImage();
+    void updatesWatchedDirectoriesIncrementally();
     void detectsMimeTypes();
 };
 
@@ -90,6 +91,48 @@ void TestPhotoWatcher::detectsMovedInImage()
     QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
     QCOMPARE(spy.at(0).at(0).toString(), QFileInfo(finalPath).absoluteFilePath());
     QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("image/png"));
+}
+
+void TestPhotoWatcher::updatesWatchedDirectoriesIncrementally()
+{
+    QTemporaryDir dirA;
+    QTemporaryDir dirB;
+    QVERIFY(dirA.isValid());
+    QVERIFY(dirB.isValid());
+
+    PhotoWatcher watcher;
+    QSignalSpy spy(&watcher, &PhotoWatcher::photoCaptured);
+
+    watcher.setWatchedDirectories({ dirA.path() });
+    QCOMPARE(watcher.watchedDirectories(), QStringList{ QDir::cleanPath(dirA.path()) });
+
+    // Add dirB while keeping dirA watched
+    watcher.setWatchedDirectories({ dirA.path(), dirB.path() });
+    QCOMPARE(watcher.watchedDirectories().size(), 2);
+
+    const QString photoA = QDir(dirA.path()).filePath(QStringLiteral("a.png"));
+    const QString photoB = QDir(dirB.path()).filePath(QStringLiteral("b.png"));
+    QVERIFY(PhotoWatcher::createSamplePhoto(photoA));
+    QVERIFY(PhotoWatcher::createSamplePhoto(photoB));
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 2000);
+
+    // Remove dirA, keep dirB -> new files in dirA no longer fire
+    watcher.setWatchedDirectories({ dirB.path() });
+    QCOMPARE(watcher.watchedDirectories(), QStringList{ QDir::cleanPath(dirB.path()) });
+
+    spy.clear();
+    QVERIFY(PhotoWatcher::createSamplePhoto(QDir(dirA.path()).filePath(QStringLiteral("ignored_a.png"))));
+    QVERIFY(PhotoWatcher::createSamplePhoto(QDir(dirB.path()).filePath(QStringLiteral("kept_b.png"))));
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+    QCOMPARE(spy.at(0).at(0).toString(), QFileInfo(QDir(dirB.path()).filePath(QStringLiteral("kept_b.png"))).absoluteFilePath());
+
+    // Clearing all watched folders disables active watching cleanly
+    watcher.setWatchedDirectories({});
+    QVERIFY(watcher.watchedDirectories().isEmpty());
+    spy.clear();
+    QVERIFY(PhotoWatcher::createSamplePhoto(QDir(dirB.path()).filePath(QStringLiteral("ignored_b.png"))));
+    QTest::qWait(200);
+    QCOMPARE(spy.count(), 0);
 }
 
 void TestPhotoWatcher::detectsMimeTypes()
